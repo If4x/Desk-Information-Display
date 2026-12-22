@@ -175,3 +175,43 @@ def test_text_and_image_receipt_renderers() -> None:
     assert img_res.image.mode == "1"
     assert img_res.image.width == 576
     assert img_res.image.height > 200
+
+
+@pytest.mark.parametrize("font_scale", [0.75, 1.0, 1.4])
+@pytest.mark.parametrize("with_hourly", [True, False])
+def test_weather_command_receipt_includes_temperature_graph(font_scale: float, with_hourly: bool) -> None:
+    from datetime import datetime
+    from src.models import CommandTemplate
+    from src.services.command_templates import TemplateRenderContext
+
+    weather = build_mock_weather(WeatherConfig(location_name="Stuttgart", unit="C"), forecast_days=1)
+    if not with_hourly:
+        weather.hourly_today = []
+
+    tpl = CommandTemplate(
+        id="tpl-weather",
+        command="weather",
+        name="Weather Report",
+        header_title="WEATHER REPORT",
+        header_subtitle="{location_label}",
+        font_scale=font_scale,
+        body="{{weather days={days} location={location}}}",
+    )
+    ctx = TemplateRenderContext(
+        template=tpl,
+        values={"location_label": "Stuttgart", "days": "1", "location": ""},
+        weather_blocks={"{{weather days={days} location={location}}}": weather},
+        reminders_blocks={},
+        calendar_blocks={},
+    )
+    rendered = ReceiptRenderer().render_command_template_receipt(
+        ctx=ctx,
+        printer_width_px=576,
+        now=datetime(2026, 12, 22, 14, 30),
+    )
+    assert rendered.image.mode == "1"
+    assert rendered.image.width == 576
+    # Graph adds ~185-255px to the weather receipt compared to text-only (~175px at 0.75x)
+    assert rendered.image.height >= 360
+    assert "Today: 00h:" in rendered.plain_text
+    assert "12h:" in rendered.plain_text

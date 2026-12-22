@@ -116,8 +116,21 @@ def test_template_api_crud_preview_and_run(tmp_path: Path) -> None:
         # Seeded default templates exist
         res = client.get("/api/templates")
         assert res.status_code == 200
-        cmds = {t["command"] for t in res.json()}
+        tpls = res.json()
+        cmds = {t["command"] for t in tpls}
         assert {"weather", "reminders", "calendar", "message", "ascii"}.issubset(cmds)
+
+        # Weather template preview includes the daily temperature graph
+        weather_tpl = next(t for t in tpls if t["command"] == "weather")
+        w_prev = client.post(
+            "/api/templates/preview",
+            json={"template": weather_tpl, "args": "", "sender": "Tester"},
+        )
+        assert w_prev.status_code == 200
+        w_body = w_prev.json()
+        assert "Today: 00h:" in w_body["plain_text"]
+        w_img = Image.open(BytesIO(base64.b64decode(w_body["image_base64"])))
+        assert w_img.width > 500 and w_img.height >= 420
 
         # Reject reserved system command
         bad = client.post(

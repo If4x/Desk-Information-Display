@@ -138,12 +138,13 @@ async def fetch_weather(config: WeatherConfig, forecast_days: int = 4) -> Option
         codes = daily.get("weather_code", [])
         pops = daily.get("precipitation_probability_max", [])
         today_iso = date.today().isoformat()
+        target_today_iso = dates[0] if dates else today_iso
 
         hourly_today: list[HourlyTempPoint] = []
         h_times = hourly.get("time", [])
         h_temps = hourly.get("temperature_2m", [])
         for ts, tv in zip(h_times, h_temps):
-            if isinstance(ts, str) and ts.startswith(today_iso) and tv is not None:
+            if isinstance(ts, str) and ts.startswith(target_today_iso) and tv is not None:
                 try:
                     hr = int(ts[11:13])
                     hourly_today.append(HourlyTempPoint(hour=hr, temp=float(tv)))
@@ -154,7 +155,7 @@ async def fetch_weather(config: WeatherConfig, forecast_days: int = 4) -> Option
         for i, d_str in enumerate(dates):
             try:
                 parsed = date.fromisoformat(d_str)
-                day_lbl = "Today" if d_str == today_iso else parsed.strftime("%a")
+                day_lbl = "Today" if d_str == target_today_iso else parsed.strftime("%a")
             except ValueError:
                 day_lbl = d_str
             d_code = int(codes[i]) if i < len(codes) and codes[i] is not None else 0
