@@ -1,0 +1,14 @@
+# Install alongside requirements.txt on Raspberry Pi Zero 2W:
+#   pip install -r requirements.txt -r requirements-pi.txt
+
+# GPIO button support
+gpiozero>=2.0.1
+RPi.GPIO>=0.7.1; platform_machine == "armv7l" or platform_machine == "aarch64"
+lgpio>=0.2.2.0; platform_system == "Linux"
+
+# SPI & Waveshare ePaper dependencies
+spidev>=3.6; platform_system == "Linux"
+numpy>=1.26.0
+
+# Optional: direct iCloud Reminders connector (requires periodic 2FA)
+# pyicloud>=1.0.0

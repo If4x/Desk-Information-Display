@@ -1,0 +1,780 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Desk Information Display</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-dot"></div>
+      <div>
+        <h1>Desk Information Display</h1>
+        <p class="subtitle">Waveshare 7.5" ePaper + Epson TM-T88IV + Telegram</p>
+      </div>
+    </div>
+    <div class="topbar-badges" id="status-badges">
+      <span class="badge" id="badge-display">Display: ...</span>
+      <span class="badge" id="badge-printer">Printer: ...</span>
+      <span class="badge" id="badge-telegram">Telegram: ...</span>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="simulator">Live Simulator</button>
+    <button class="tab" data-tab="screen-designer">Screen Designer</button>
+    <button class="tab" data-tab="receipt-designer">Receipt Designer</button>
+    <button class="tab" data-tab="bot-templates">Bot Templates</button>
+    <button class="tab" data-tab="chores">Chores &amp; iCloud</button>
+    <button class="tab" data-tab="telegram-print">Telegram &amp; Print Lab</button>
+    <button class="tab" data-tab="settings">Settings &amp; Status</button>
+  </nav>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <main class="container">
+    <!-- ==================== TAB 1: LIVE SIMULATOR ==================== -->
+    <section id="tab-simulator" class="tab-panel active">
+      <div class="grid-sim">
+        <div class="card">
+          <div class="card-header">
+            <h2>7.5" ePaper Live View (800×480)</h2>
+            <div class="btn-row">
+              <button class="btn btn-primary" id="btn-hw-press" title="Simulate pressing the physical Raspberry Pi button">
+                ● Press Hardware Button
+              </button>
+              <button class="btn" id="btn-force-refresh">Sync &amp; Refresh</button>
+            </div>
+          </div>
+
+          <div class="epaper-bezel">
+            <img id="sim-screen-img" src="/api/screen/preview.png" alt="800x480 ePaper Preview" />
+          </div>
+
+          <div class="view-switcher">
+            <span class="muted">Jump to view:</span>
+            <button class="btn btn-sm" data-view="weather">1. Weather</button>
+            <button class="btn btn-sm" data-view="calendar">2. Calendar</button>
+            <button class="btn btn-sm" data-view="chores">3. Chores</button>
+            <button class="btn btn-sm" data-view="system_status">4. Status</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Morning Receipt Preview (80mm)</h2>
+            <button class="btn btn-primary" id="btn-print-morning">Print Now</button>
+          </div>
+          <div class="receipt-stage">
+            <img id="sim-receipt-img" src="/api/receipt/preview.png" alt="Morning Receipt Preview" />
+          </div>
+        </div>
+      </div>
+
+      <div class="card mt">
+        <div class="card-header">
+          <h2>Recent Print History (Simulated &amp; Real Prints)</h2>
+          <button class="btn btn-sm" id="btn-reload-history">Refresh History</button>
+        </div>
+        <div id="print-history-list" class="history-grid"></div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 2: SCREEN DESIGNER ==================== -->
+    <section id="tab-screen-designer" class="tab-panel">
+      <div class="designer-layout">
+        <form id="form-screen-design" class="card form-stack">
+          <div class="card-header">
+            <h2>ePaper Screen Design</h2>
+            <button type="submit" class="btn btn-primary">Save &amp; Update Display</button>
+          </div>
+
+          <div class="form-grid-2">
+            <label>Date Format in Weather Tab (strftime)
+              <input type="text" name="date_format" placeholder="%A, %d %b %Y" />
+            </label>
+            <label>Refresh Interval (minutes)
+              <input type="number" name="refresh_interval_minutes" min="1" max="180" />
+            </label>
+            <label>Font Scale (<span id="val-screen-scale">1.0</span>x)
+              <input type="range" name="font_scale" min="0.75" max="1.4" step="0.05" />
+            </label>
+            <label>Auto-Return to Weather (sec, 0=off)
+              <input type="number" name="auto_return_seconds" min="0" max="3600" />
+            </label>
+          </div>
+
+          <hr />
+          <h3>Tab 1: Weather &amp; Location</h3>
+          <div class="city-search-row">
+            <input type="text" id="designer-city-query" placeholder="Search weather city (e.g. Munich, Zurich)..." />
+            <button type="button" class="btn" id="btn-designer-city-search">Search City</button>
+          </div>
+          <div id="designer-city-results" class="city-results"></div>
+          <div class="form-grid-2">
+            <label>Weather Location Name
+              <input type="text" name="w_location_name" />
+            </label>
+            <label>Temperature Unit
+              <select name="w_unit">
+                <option value="C">Celsius (°C)</option>
+                <option value="F">Fahrenheit (°F)</option>
+              </select>
+            </label>
+            <label>Latitude
+              <input type="number" step="0.0001" name="w_latitude" />
+            </label>
+            <label>Longitude
+              <input type="number" step="0.0001" name="w_longitude" />
+            </label>
+            <label>Forecast Days (0–4)
+              <input type="number" name="forecast_days" min="0" max="4" />
+            </label>
+          </div>
+          <div class="checkbox-row">
+            <label class="inline-check"><input type="checkbox" name="show_weather_forecast" /> Show Compact Forecast Strip</label>
+          </div>
+
+          <hr />
+          <h3>Tab 2: Calendar Schedule Grid</h3>
+          <div class="form-grid-2">
+            <label>Days Shown (Columns: 2–5)
+              <input type="number" name="calendar_days" min="2" max="5" />
+            </label>
+            <label>Max Calendar Events
+              <input type="number" name="max_calendar_events" min="1" max="50" />
+            </label>
+            <label>Grid Start Hour (0–12)
+              <input type="number" name="calendar_start_hour" min="0" max="12" />
+            </label>
+            <label>Grid End Hour (14–24)
+              <input type="number" name="calendar_end_hour" min="14" max="24" />
+            </label>
+          </div>
+          <div class="checkbox-row">
+            <label class="inline-check"><input type="checkbox" name="show_event_location" /> Show Event Locations</label>
+          </div>
+
+          <hr />
+          <h3>Tab 3: Chores &amp; Tab 4: System Status</h3>
+          <div class="form-grid-2">
+            <label>Max Chores Displayed
+              <input type="number" name="max_chores_display" min="1" max="20" />
+            </label>
+            <label>Max Recent Errors Shown
+              <input type="number" name="max_status_errors" min="1" max="12" />
+            </label>
+          </div>
+          <div class="checkbox-row">
+            <label class="inline-check"><input type="checkbox" name="show_completed_chores" /> Show Completed Chores</label>
+            <label class="inline-check"><input type="checkbox" name="show_chore_source_badge" /> Show Source/Time Badges</label>
+          </div>
+        </form>
+
+        <div class="card sticky-preview">
+          <div class="card-header">
+            <h2>Live Screen Preview</h2>
+            <div class="btn-row">
+              <button class="btn btn-sm" data-preview-view="weather">Weather</button>
+              <button class="btn btn-sm" data-preview-view="calendar">Calendar</button>
+              <button class="btn btn-sm" data-preview-view="chores">Chores</button>
+              <button class="btn btn-sm" data-preview-view="system_status">Status</button>
+            </div>
+          </div>
+          <div class="epaper-bezel">
+            <img id="designer-screen-img" src="/api/screen/preview.png?view=weather" alt="Screen Designer Preview" />
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: RECEIPT DESIGNER ==================== -->
+    <section id="tab-receipt-designer" class="tab-panel">
+      <div class="designer-layout">
+        <form id="form-receipt-design" class="card form-stack">
+          <div class="card-header">
+            <h2>Morning Receipt Design</h2>
+            <button type="submit" class="btn btn-primary">Save &amp; Preview</button>
+          </div>
+
+          <div class="form-grid-2">
+            <label class="inline-check"><input type="checkbox" name="morning_print_enabled" /> Enable Daily Morning Auto-Print</label>
+            <label>Morning Print Time (24h)
+              <input type="time" name="morning_print_time" />
+            </label>
+            <label>Header Title
+              <input type="text" name="header_title" />
+            </label>
+            <label>Header Subtitle
+              <input type="text" name="header_subtitle" />
+            </label>
+            <label>Date Format (strftime)
+              <input type="text" name="date_format" />
+            </label>
+            <label>Divider Style
+              <select name="divider_style">
+                <option value="dashed">Dashed (- - - -)</option>
+                <option value="double">Double Line (====)</option>
+                <option value="solid">Solid Line (____)</option>
+                <option value="dotted">Dotted (. . . .)</option>
+                <option value="stars">Stars (* * * *)</option>
+              </select>
+            </label>
+            <label>Checkbox Style
+              <select name="checkbox_style">
+                <option value="box">Square Box [ ]</option>
+                <option value="circle">Circle ( )</option>
+                <option value="brackets">Monospace [ ]</option>
+              </select>
+            </label>
+            <label>Font Scale (<span id="val-receipt-scale">1.0</span>x)
+              <input type="range" name="font_scale" min="0.75" max="1.4" step="0.05" />
+            </label>
+          </div>
+
+          <label class="inline-check"><input type="checkbox" name="show_date" /> Print Date in Header</label>
+
+          <hr />
+          <h3>Receipt Sections &amp; Order</h3>
+          <p class="muted">Toggle sections on/off and reorder them from top to bottom:</p>
+          <div id="receipt-sections-order" class="order-list"></div>
+
+          <label>Custom Note / Quote
+            <textarea name="custom_note" rows="2"></textarea>
+          </label>
+          <label>Footer Text
+            <input type="text" name="footer_text" />
+          </label>
+        </form>
+
+        <div class="card sticky-preview">
+          <div class="card-header">
+            <h2>Live 80mm Receipt Preview</h2>
+            <button class="btn btn-primary btn-sm" id="btn-designer-print-morning">Test Print</button>
+          </div>
+          <div class="receipt-stage">
+            <img id="designer-receipt-img" src="/api/receipt/preview.png" alt="Receipt Designer Preview" />
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3B: BOT COMMAND TEMPLATES ==================== -->
+    <section id="tab-bot-templates" class="tab-panel">
+      <div class="designer-layout">
+        <div class="card form-stack">
+          <div class="card-header">
+            <h2>Telegram CLI Command Templates</h2>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-new-template">+ New Template</button>
+          </div>
+
+          <div id="template-list" class="template-chip-bar"></div>
+          <hr />
+
+          <form id="form-command-template" class="form-stack">
+            <input type="hidden" name="tpl_id" />
+            <div class="form-grid-2">
+              <label>Command Trigger (without /)
+                <input type="text" name="command" required placeholder="e.g. weather, reminders, ascii" pattern="[a-zA-Z0-9_]+" />
+              </label>
+              <label>Template Name
+                <input type="text" name="name" required placeholder="e.g. Weather Report" />
+              </label>
+              <label>Description (shown in /help)
+                <input type="text" name="description" placeholder="Short explanation of what this prints" />
+              </label>
+              <label>CLI Usage Hint (shown in /help)
+                <input type="text" name="usage" placeholder="/weather [today|week|<days>] [--location <city>]" />
+              </label>
+            </div>
+
+            <div class="checkbox-row">
+              <label class="inline-check"><input type="checkbox" name="enabled" checked /> Enabled in Telegram Bot</label>
+              <label class="inline-check"><input type="checkbox" name="show_date" checked /> Print Date &amp; Time in Header</label>
+            </div>
+
+            <div class="form-grid-2">
+              <label>Header Title (supports {vars})
+                <input type="text" name="header_title" placeholder="e.g. WEATHER REPORT or {title}" />
+              </label>
+              <label>Header Subtitle (supports {vars})
+                <input type="text" name="header_subtitle" placeholder="e.g. {location_label} or From {sender}" />
+              </label>
+              <label>Divider Style
+                <select name="divider_style">
+                  <option value="dashed">Dashed (- - - -)</option>
+                  <option value="double">Double Line (====)</option>
+                  <option value="solid">Solid Line (____)</option>
+                  <option value="dotted">Dotted (. . . .)</option>
+                  <option value="stars">Stars (* * * *)</option>
+                  <option value="none">None</option>
+                </select>
+              </label>
+              <label>Font Scale (<span id="val-tpl-scale">1.00</span>x)
+                <input type="range" name="font_scale" min="0.75" max="1.4" step="0.05" value="1.0" />
+              </label>
+            </div>
+
+            <label>Footer Text (optional, supports {vars})
+              <input type="text" name="footer_text" placeholder="Optional bottom text" />
+            </label>
+
+            <hr />
+            <div class="card-header" style="margin-bottom: 4px;">
+              <h3>CLI Parameters / Attributes</h3>
+              <button type="button" class="btn btn-sm" id="btn-add-param">+ Add Parameter</button>
+            </div>
+            <p class="muted" style="margin: 0;">
+              Users pass attributes via flags (<code>--name val</code>, <code>-n val</code>), <code>name=val</code>, or positional args.
+            </p>
+            <div id="tpl-params-list" class="form-stack"></div>
+
+            <hr />
+            <div class="card-header" style="margin-bottom: 4px;">
+              <h3>Receipt Template Body</h3>
+              {% raw %}
+              <div class="btn-row">
+                <button type="button" class="btn btn-sm" data-insert-snippet="{{weather days={days} location={location}}}">+ Weather</button>
+                <button type="button" class="btn btn-sm" data-insert-snippet="{{reminders day={day}}}">+ Reminders</button>
+                <button type="button" class="btn btn-sm" data-insert-snippet="{{calendar days={days} day={day}}}">+ Calendar</button>
+                <button type="button" class="btn btn-sm" data-insert-snippet="```&#10;  ASCII ART HERE&#10;```">+ ASCII</button>
+                <button type="button" class="btn btn-sm" data-insert-snippet="# SECTION">+ Heading</button>
+                <button type="button" class="btn btn-sm" data-insert-snippet="---">+ Divider</button>
+              </div>
+              {% endraw %}
+            </div>
+            <p class="muted" style="margin: 0;">
+              Syntax: <code># Bar Heading</code>, <code>## Big Centered</code>, <code>^ Centered</code>, <code>**Bold**</code>,
+              <code>---</code> divider, <code>```...```</code> exact-spacing monospace ASCII art, <code>{var}</code> placeholders
+              (built-ins: <code>{args}</code>, <code>{sender}</code>, <code>{date}</code>, <code>{time}</code>).
+            </p>
+            <textarea name="body" id="tpl-body" rows="9" class="mono-textarea" placeholder="Write your receipt template or ASCII art..."></textarea>
+
+            <div class="btn-row">
+              <button type="submit" class="btn btn-primary">Save Template</button>
+              <button type="button" class="btn btn-danger" id="btn-delete-template">Delete Template</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card sticky-preview form-stack">
+          <div class="card-header">
+            <h2>Live Template Preview</h2>
+            <div class="btn-row">
+              <button type="button" class="btn btn-sm" id="btn-tpl-render-preview">Render Preview</button>
+              <button type="button" class="btn btn-primary btn-sm" id="btn-tpl-test-print">Test Print</button>
+            </div>
+          </div>
+
+          <label>Simulate Telegram CLI Arguments
+            <div class="cli-test-row">
+              <span class="cli-prefix" id="tpl-cli-prefix">/weather</span>
+              <input type="text" id="tpl-test-args" placeholder="e.g. week --location Munich" />
+            </div>
+          </label>
+
+          <div id="tpl-parsed-pills" class="parsed-pills"></div>
+
+          <div class="receipt-stage">
+            <img id="tpl-preview-img" alt="Template Receipt Preview" />
+          </div>
+
+          <details class="help-preview">
+            <summary>Preview Telegram <code>/help</code> Output</summary>
+            <pre id="tpl-help-preview" class="code-box mt"></pre>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 4: CHORES & ICLOUD TASKS ==================== -->
+    <section id="tab-chores" class="tab-panel">
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <h2>Today's Active Chores &amp; Tasks</h2>
+            <button class="btn btn-sm" id="btn-reload-tasks">Refresh</button>
+          </div>
+          <div id="today-tasks-list" class="task-list"></div>
+
+          <hr />
+          <h3>Add Local Recurring / One-Off Chore</h3>
+          <form id="form-add-chore" class="form-stack">
+            <div class="form-grid-2">
+              <label>Chore Title
+                <input type="text" name="title" required placeholder="e.g. Empty dishwasher" />
+              </label>
+              <label>Recurrence
+                <select name="recurrence" id="chore-recurrence">
+                  <option value="daily">Every Day</option>
+                  <option value="weekdays">Weekdays (Mon–Fri)</option>
+                  <option value="weekends">Weekends (Sat–Sun)</option>
+                  <option value="weekly">Specific Days of Week</option>
+                  <option value="once">One-Off Task</option>
+                </select>
+              </label>
+              <label>Optional Time (HH:MM)
+                <input type="time" name="due_time" />
+              </label>
+              <label>Notes
+                <input type="text" name="notes" placeholder="Optional details" />
+              </label>
+            </div>
+            <div id="weekly-days-picker" class="day-pills hidden">
+              <label><input type="checkbox" value="0" /> Mon</label>
+              <label><input type="checkbox" value="1" /> Tue</label>
+              <label><input type="checkbox" value="2" /> Wed</label>
+              <label><input type="checkbox" value="3" /> Thu</label>
+              <label><input type="checkbox" value="4" /> Fri</label>
+              <label><input type="checkbox" value="5" /> Sat</label>
+              <label><input type="checkbox" value="6" /> Sun</label>
+            </div>
+            <button type="submit" class="btn btn-primary">Add Chore</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <h2>Apple Shortcuts Webhook (iCloud Reminders)</h2>
+          <p class="muted">
+            Because Apple disables standard CalDAV for upgraded iCloud Reminders, you can run a free
+            <strong>Apple Shortcuts Automation</strong> on your iPhone/Mac every morning (e.g. 06:55)
+            that finds today's Reminders and POSTs them to your Raspberry Pi:
+          </p>
+          <div class="code-box">
+            <div><strong>URL:</strong> <code id="webhook-url"></code></div>
+            <div><strong>Method:</strong> <code>POST</code></div>
+            <div><strong>Header:</strong> <code>X-API-Key: &lt;your Webhook API Key&gt;</code></div>
+            <pre>{
+  "tasks": [
+    {"title": "Buy coffee beans", "due_time": "10:00", "list_name": "iCloud"},
+    {"title": "Call insurance", "notes": "Policy #42", "completed": false}
+  ]
+}</pre>
+          </div>
+          <div class="btn-row mt">
+            <button class="btn" id="btn-test-webhook">Send Sample Webhook Tasks</button>
+          </div>
+
+          <hr />
+          <h3>All Local Chore Rules</h3>
+          <div id="local-rules-list" class="task-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 5: TELEGRAM & PRINT LAB ==================== -->
+    <section id="tab-telegram-print" class="tab-panel">
+      <div class="grid-2">
+        <div class="card">
+          <h2>Quick Text Print</h2>
+          <form id="form-print-text" class="form-stack">
+            <div class="form-grid-2">
+              <label>Header Title
+                <input type="text" name="title" value="QUICK NOTE" />
+              </label>
+              <label>Sender Label
+                <input type="text" name="sender" value="Web UI" />
+              </label>
+            </div>
+            <label>Message Text
+              <textarea name="text" rows="4" required placeholder="Type anything to print on the Epson TM-T88IV..."></textarea>
+            </label>
+            <button type="submit" class="btn btn-primary">Print Text Receipt</button>
+          </form>
+
+          <hr />
+          <h2>B&amp;W Image Thermal Converter &amp; Printer</h2>
+          <form id="form-print-image" class="form-stack">
+            <label>Choose Image (PNG, JPG, WEBP)
+              <input type="file" name="file" accept="image/*" required />
+            </label>
+            <div class="form-grid-2">
+              <label>Dithering Algorithm
+                <select name="dither">
+                  <option value="atkinson">Atkinson (Best for Thermal Photos)</option>
+                  <option value="floyd_steinberg">Floyd-Steinberg (Smooth Gradients)</option>
+                  <option value="bayer">Ordered Bayer 4×4 (Retro Halftone)</option>
+                  <option value="threshold">Threshold (Crisp Line Art / QR)</option>
+                </select>
+              </label>
+              <label>Caption (optional)
+                <input type="text" name="caption" placeholder="Printed from Desk Display" />
+              </label>
+              <label>Contrast (<span id="val-img-contrast">1.15</span>)
+                <input type="range" name="contrast" min="0.5" max="2.5" step="0.05" value="1.15" />
+              </label>
+              <label>Brightness (<span id="val-img-brightness">1.0</span>)
+                <input type="range" name="brightness" min="0.5" max="1.8" step="0.05" value="1.0" />
+              </label>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn" id="btn-preview-dither">Preview B&amp;W Conversion</button>
+              <button type="submit" class="btn btn-primary">Print Image</button>
+            </div>
+          </form>
+          <div id="dither-preview-wrap" class="receipt-stage mt hidden">
+            <img id="dither-preview-img" alt="Converted B&W Preview" />
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Telegram Bot Configuration</h2>
+          <form id="form-telegram" class="form-stack">
+            <label class="inline-check"><input type="checkbox" name="enabled" /> Enable Telegram Bot</label>
+            <label>Bot Token (from @BotFather)
+              <input type="password" name="bot_token" placeholder="123456789:ABCdef..." autocomplete="off" />
+            </label>
+            <label>Allowed Chat IDs (comma-separated)
+              <input type="text" name="allowed_chat_ids" placeholder="e.g. 123456789, 987654321" />
+            </label>
+            <div class="checkbox-row">
+              <label class="inline-check"><input type="checkbox" name="allow_all_chats" /> Allow Any Chat (not recommended)</label>
+              <label class="inline-check"><input type="checkbox" name="print_sender_header" /> Print Sender Name Header</label>
+            </div>
+            <div class="form-grid-2">
+              <label>Default Photo Dithering
+                <select name="default_dither">
+                  <option value="atkinson">Atkinson</option>
+                  <option value="floyd_steinberg">Floyd-Steinberg</option>
+                  <option value="bayer">Bayer 4×4</option>
+                  <option value="threshold">Threshold</option>
+                </select>
+              </label>
+              <label>Default Photo Contrast
+                <input type="number" name="default_contrast" min="0.5" max="2.5" step="0.05" />
+              </label>
+            </div>
+            <button type="submit" class="btn btn-primary">Save Telegram Settings</button>
+          </form>
+
+          <hr />
+          <h3>Supported Telegram Commands</h3>
+          <ul class="cmd-list">
+            <li><code>/help [command]</code> — lists CLI template commands, flags &amp; usage</li>
+            <li><code>/weather [today|week|&lt;days&gt;] [location &lt;city&gt;]</code> — prints live weather report</li>
+            <li><code>/reminders [today|tomorrow|all]</code> — prints chores &amp; reminders</li>
+            <li><code>/calendar [today|tomorrow|week|&lt;days&gt;]</code> — prints calendar schedule</li>
+            <li><code>/message [--title &lt;heading&gt;] &lt;text&gt;</code> — prints a custom message receipt</li>
+            <li><code>/ascii [caption]</code> &amp; any custom template created in <strong>Bot Templates</strong></li>
+            <li><code>Any text message / photo</code> — prints immediately (replies: <em>received → generating → done</em>)</li>
+            <li><code>/morning</code>, <code>/chore &lt;title&gt;</code>, <code>/screen [...]</code>, <code>/status</code> — built-in controls</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 6: SETTINGS & STATUS ==================== -->
+    <section id="tab-settings" class="tab-panel">
+      <form id="form-settings" class="grid-2 mb">
+        <div class="card form-stack">
+          <h2>Hardware (Raspberry Pi / Windows Mock)</h2>
+          <div class="form-grid-2">
+            <label>ePaper Display Backend
+              <select name="hw_display_backend">
+                <option value="mock">Mock Simulator (Windows / Dev)</option>
+                <option value="waveshare_epd7in5_v2">Waveshare 7.5" V2 (SPI on Pi)</option>
+              </select>
+            </label>
+            <label>Display Rotation
+              <select name="hw_display_rotation">
+                <option value="0">0° (Landscape)</option>
+                <option value="180">180° (Upside-Down)</option>
+              </select>
+            </label>
+            <label>ePaper Color Mode
+              <select name="hw_display_grayscale_mode">
+                <option value="4gray">4-Level Grayscale (Waveshare 7.5" V2)</option>
+                <option value="1bit">1-Bit Black &amp; White (Legacy)</option>
+              </select>
+            </label>
+            <label>POS Printer Backend
+              <select name="hw_printer_backend" id="hw-printer-backend">
+                <option value="mock">Mock Simulator (PNG Receipts)</option>
+                <option value="escpos_serial">Epson TM-T88IV (USB-to-RS232 Serial)</option>
+                <option value="escpos_network">Epson TM-T88IV (Network LAN)</option>
+              </select>
+            </label>
+            <label>Print Rendering Mode
+              <select name="hw_printer_mode">
+                <option value="raster">Raster Image (WYSIWYG + Full UTF-8)</option>
+                <option value="escpos_text">Native ESC/POS Hardware Text</option>
+              </select>
+            </label>
+            <label>Printable Width (px)
+              <input type="number" name="hw_printer_width_px" min="384" max="640" />
+            </label>
+          </div>
+
+          <div id="printer-serial-fields" class="form-stack">
+            <div class="city-search-row">
+              <input type="text" name="hw_printer_serial_port" placeholder="/dev/ttyUSB0 (Pi) or COM3 (Windows)" />
+              <button type="button" class="btn" id="btn-scan-serial">Scan USB Ports</button>
+            </div>
+            <div id="serial-ports-results" class="city-results"></div>
+            <div class="form-grid-2">
+              <label>RS232 Baudrate
+                <select name="hw_printer_baudrate">
+                  <option value="9600">9600 bps</option>
+                  <option value="19200">19200 bps (TM-T88IV Common)</option>
+                  <option value="38400">38400 bps (TM-T88IV Fast)</option>
+                  <option value="57600">57600 bps</option>
+                  <option value="115200">115200 bps</option>
+                </select>
+              </label>
+              <label>RS232 Flow Control
+                <select name="hw_printer_flow_control">
+                  <option value="dsrdtr">DTR / DSR (Epson Default)</option>
+                  <option value="rtscts">RTS / CTS</option>
+                  <option value="xonxoff">XON / XOFF (Software)</option>
+                  <option value="none">None</option>
+                </select>
+              </label>
+            </div>
+          </div>
+
+          <div id="printer-network-fields" class="form-grid-2 hidden">
+            <label>Printer IP Address (LAN)
+              <input type="text" name="hw_printer_host" placeholder="192.168.10.2" />
+            </label>
+            <label>Printer TCP Port
+              <input type="number" name="hw_printer_port" value="9100" />
+            </label>
+          </div>
+
+          <div class="form-grid-2">
+            <label>GPIO Button Backend
+              <select name="hw_button_backend">
+                <option value="mock">Virtual Button Only (Windows)</option>
+                <option value="gpio">Raspberry Pi GPIO Button</option>
+              </select>
+            </label>
+            <label>GPIO Pin (BCM)
+              <input type="number" name="hw_button_gpio_pin" min="2" max="27" />
+            </label>
+            <label>Button Debounce (ms)
+              <input type="number" name="hw_button_debounce_ms" min="50" max="2000" />
+            </label>
+          </div>
+          <label class="inline-check"><input type="checkbox" name="hw_printer_cut_paper" /> Auto-cut receipt paper after printing</label>
+
+          <hr />
+          <h2>Weather Location (Open-Meteo — Free, No API Key)</h2>
+          <div class="city-search-row">
+            <input type="text" id="weather-city-query" placeholder="Search city (e.g. Munich, Zurich)..." />
+            <button type="button" class="btn" id="btn-city-search">Search</button>
+          </div>
+          <div id="city-search-results" class="city-results"></div>
+          <div class="form-grid-2">
+            <label>Display Location Name
+              <input type="text" name="w_location_name" />
+            </label>
+            <label>Temperature Unit
+              <select name="w_unit">
+                <option value="C">Celsius (°C)</option>
+                <option value="F">Fahrenheit (°F)</option>
+              </select>
+            </label>
+            <label>Latitude
+              <input type="number" step="0.0001" name="w_latitude" />
+            </label>
+            <label>Longitude
+              <input type="number" step="0.0001" name="w_longitude" />
+            </label>
+          </div>
+          <div class="checkbox-row">
+            <label class="inline-check"><input type="checkbox" name="w_enabled" /> Enable Weather</label>
+            <label class="inline-check"><input type="checkbox" name="w_use_mock_fallback" /> Demo Fallback When Offline</label>
+          </div>
+        </div>
+
+        <div class="card form-stack">
+          <h2>iCloud Calendar &amp; Reminders Auto-Sync</h2>
+          <p class="muted">
+            <strong>Calendar:</strong> Syncs automatically via Apple CalDAV using your Apple ID and a one-time
+            App-Specific Password (from <code>account.apple.com</code>) — no manual export or conversion needed.
+          </p>
+          <label class="inline-check"><input type="checkbox" name="ic_caldav_enabled" /> Enable Automatic iCloud CalDAV Calendar Sync</label>
+          <div class="form-grid-2">
+            <label>Apple ID (Email)
+              <input type="text" name="ic_username" placeholder="you@icloud.com" />
+            </label>
+            <label>App-Specific Password
+              <input type="password" name="ic_app_password" placeholder="xxxx-xxxx-xxxx-xxxx" autocomplete="off" />
+            </label>
+            <label>CalDAV URL
+              <input type="text" name="ic_caldav_url" />
+            </label>
+            <label>Days Ahead to Sync
+              <input type="number" name="ic_days_ahead" min="1" max="14" />
+            </label>
+          </div>
+          <label>Filter Calendar Names (comma-separated, blank = all)
+            <input type="text" name="ic_calendar_names" placeholder="Home, Work" />
+          </label>
+          <div class="checkbox-row">
+            <label class="inline-check"><input type="checkbox" name="ic_caldav_reminders" /> Also Poll CalDAV Reminders (VTODO)</label>
+            <label class="inline-check"><input type="checkbox" name="ic_use_sample" /> Show sample events when unconfigured</label>
+          </div>
+          <div class="btn-row">
+            <button type="button" class="btn btn-sm" id="btn-sync-icloud-now">Test &amp; Sync iCloud Now</button>
+          </div>
+
+          <hr />
+          <h3>Automatic iCloud Reminders (iOS 13+ Upgraded)</h3>
+          <p class="muted">
+            Upgraded iCloud Reminders are not exposed over CalDAV by Apple. Use either the hands-free
+            <strong>Apple Shortcuts Automation</strong> (in <em>Chores &amp; iCloud</em> tab, most reliable) or direct
+            <code>pyicloud</code> sync below (persists trusted session cookies; requires occasional 2FA).
+          </p>
+          <label>iOS Shortcut Webhook API Key
+            <input type="text" name="ic_webhook_api_key" />
+          </label>
+          <label class="inline-check"><input type="checkbox" name="ic_pyicloud_enabled" /> Enable Automatic pyicloud Reminders Sync</label>
+          <label>Apple ID Password (only if pyicloud enabled)
+            <input type="password" name="ic_pyicloud_password" autocomplete="off" />
+          </label>
+          <div class="btn-row">
+            <button type="button" class="btn btn-sm" id="btn-pyicloud-sync">Sync pyicloud Now</button>
+            <input type="text" id="pyicloud-2fa-code" placeholder="6-digit 2FA code" style="max-width: 150px;" />
+            <button type="button" class="btn btn-sm" id="btn-pyicloud-2fa">Verify 2FA</button>
+          </div>
+
+          <div class="mt">
+            <button type="submit" class="btn btn-primary full-width">Save All Settings</button>
+          </div>
+        </div>
+      </form>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>System Diagnostics &amp; Error Log</h2>
+          <div class="btn-row">
+            <button class="btn btn-sm" id="btn-reload-status">Refresh</button>
+            <button class="btn btn-sm btn-danger" id="btn-clear-errors">Clear Errors</button>
+          </div>
+        </div>
+        <div id="diagnostics-summary" class="diag-grid"></div>
+        <div id="diagnostics-errors" class="error-list mt"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Modal for viewing full-size print history receipts -->
+  <div id="modal-receipt" class="modal hidden">
+    <div class="modal-backdrop"></div>
+    <div class="modal-content">
+      <div class="card-header">
+        <h3 id="modal-receipt-title">Receipt</h3>
+        <button class="btn btn-sm" id="modal-close">Close</button>
+      </div>
+      <div class="receipt-stage">
+        <img id="modal-receipt-img" alt="Receipt detail" />
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

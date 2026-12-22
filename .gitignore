@@ -221,3 +221,13 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+
+# Desk Information Display runtime data
+.env
+db/*.db
+db/*.db-journal
+db/previews/
+db/receipts/
+log/*.log
+log/*.log.*
