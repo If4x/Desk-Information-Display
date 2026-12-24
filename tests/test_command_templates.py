@@ -113,12 +113,25 @@ def test_template_api_crud_preview_and_run(tmp_path: Path) -> None:
         start_background_services=False,
     )
     with TestClient(app) as client:
-        # Seeded default templates exist
+        # Seeded default templates exist (including /maze)
         res = client.get("/api/templates")
         assert res.status_code == 200
         tpls = res.json()
         cmds = {t["command"] for t in tpls}
-        assert {"weather", "reminders", "calendar", "message", "ascii"}.issubset(cmds)
+        assert {"weather", "reminders", "calendar", "message", "ascii", "maze"}.issubset(cmds)
+
+        # /maze template parses intuitive shape + difficulty CLI shortcuts and renders a maze
+        maze_tpl = next(t for t in tpls if t["command"] == "maze")
+        m_prev = client.post(
+            "/api/templates/preview",
+            json={"template": maze_tpl, "args": "free hard", "sender": "Tester"},
+        )
+        assert m_prev.status_code == 200
+        m_body = m_prev.json()
+        assert m_body["parsed_args"]["shape"] == "free"
+        assert m_body["parsed_args"]["difficulty"] == "hard"
+        assert "FREE MAZE" in m_body["plain_text"]
+        assert "HARD" in m_body["plain_text"]
 
         # Weather template preview includes the daily temperature graph
         weather_tpl = next(t for t in tpls if t["command"] == "weather")
@@ -187,3 +200,21 @@ def test_template_api_crud_preview_and_run(tmp_path: Path) -> None:
         # Delete custom template
         deleted = client.delete(f"/api/templates/{saved['id']}")
         assert deleted.status_code == 200
+
+        # Bot templates also support standalone {{weather_graph}}, style=box, and heading=false
+        combo_tpl = {
+            "command": "brief",
+            "name": "Quick Brief",
+            "header_title": "BRIEF",
+            "body": "{{weather_graph}}\n# SCHEDULE\n{{calendar days=1 heading=false}}\n# TASKS\n{{reminders day=today style=box}}",
+        }
+        combo_prev = client.post(
+            "/api/templates/preview",
+            json={"template": combo_tpl, "args": "", "sender": "Tester"},
+        )
+        assert combo_prev.status_code == 200
+        combo_txt = combo_prev.json()["plain_text"]
+        assert "Today: 00h:" in combo_txt
+        assert "[SCHEDULE]" in combo_txt
+        assert "[TODAY]" not in combo_txt
+        assert "[ ] " in combo_txt or "[X] " in combo_txt

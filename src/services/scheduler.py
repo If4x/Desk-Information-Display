@@ -23,6 +23,7 @@ from src.models import (
     CommandTemplate,
     DitherMethod,
     PrintJobRecord,
+    ReceiptDesignConfig,
     SCREEN_VIEW_ORDER,
     ScreenView,
     SystemDiagnostics,
@@ -31,7 +32,7 @@ from src.models import (
 )
 from src.rendering.receipt_renderer import ReceiptRenderer, RenderedReceipt
 from src.rendering.screen_renderer import ScreenRenderer
-from src.services.command_templates import resolve_template_context
+from src.services.command_templates import resolve_morning_template_context, resolve_template_context
 from src.services.icloud_calendar import fetch_calendar_events
 from src.services.system_status import collect_system_diagnostics
 from src.services.tasks_service import TasksService
@@ -325,14 +326,30 @@ class DeskController:
     # ------------------------------------------------------------------
     # Receipt Rendering & Printing
     # ------------------------------------------------------------------
-    def render_morning_preview(self) -> RenderedReceipt:
+    def render_morning_preview(self, design: Optional[ReceiptDesignConfig] = None) -> RenderedReceipt:
         tasks = self.tasks_service.get_todays_tasks()
         return self.receipt_renderer.render_morning_receipt(
-            design=self.config.receipt,
+            design=design or self.config.receipt,
             weather=self.weather_data,
             events=self.calendar_events,
             tasks=tasks,
             printer_width_px=self.config.hardware.printer_width_px,
+        )
+
+    async def render_morning_receipt_async(
+        self,
+        design: Optional[ReceiptDesignConfig] = None,
+        prefer_cached_weather: bool = True,
+    ) -> RenderedReceipt:
+        ctx = await resolve_morning_template_context(
+            self,
+            design=design or self.config.receipt,
+            prefer_cached_weather=prefer_cached_weather,
+        )
+        return await asyncio.to_thread(
+            self.receipt_renderer.render_command_template_receipt,
+            ctx,
+            self.config.hardware.printer_width_px,
         )
 
     async def _execute_print(
@@ -368,9 +385,16 @@ class DeskController:
                 error_message=err_msg,
             )
 
-    async def print_morning_receipt(self, source: str = "web_ui") -> PrintJobRecord:
+    async def print_morning_receipt(
+        self,
+        source: str = "web_ui",
+        design: Optional[ReceiptDesignConfig] = None,
+    ) -> PrintJobRecord:
         await self.sync_all_data()
-        rendered = await asyncio.to_thread(self.render_morning_preview)
+        rendered = await self.render_morning_receipt_async(
+            design=design,
+            prefer_cached_weather=True,
+        )
         job = await self._execute_print(rendered, source=source, title="Morning Briefing")
         if job.success:
             self.last_morning_print = datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -420,8 +444,15 @@ class DeskController:
         template: CommandTemplate,
         raw_args: str = "",
         sender: str = "Web UI",
+        prefer_cached_weather: bool = True,
     ) -> tuple[RenderedReceipt, dict[str, str]]:
-        ctx = await resolve_template_context(self, template, raw_args=raw_args, sender=sender)
+        ctx = await resolve_template_context(
+            self,
+            template,
+            raw_args=raw_args,
+            sender=sender,
+            prefer_cached_weather=prefer_cached_weather,
+        )
         rendered = await asyncio.to_thread(
             self.receipt_renderer.render_command_template_receipt,
             ctx,
@@ -440,6 +471,7 @@ class DeskController:
             template=template,
             raw_args=raw_args,
             sender=sender,
+            prefer_cached_weather=False,
         )
         title = f"/{template.command}" + (f" {raw_args[:28]}" if raw_args.strip() else "")
         return await self._execute_print(rendered, source=source, title=title)

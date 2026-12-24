@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 import math
+import re
 from typing import TYPE_CHECKING, Any, Optional
 
 from PIL import Image, ImageDraw
@@ -19,6 +20,15 @@ from src.models import (
 )
 from src.rendering.fonts import get_font, text_size, wrap_text
 from src.rendering.image_processing import convert_to_thermal_bw
+from src.rendering.maze_renderer import MazeOptions, parse_maze_options, render_maze_image
+from src.rendering.table_renderer import (
+    ParsedTable,
+    format_table_plain_text,
+    is_table_pipe_line,
+    parse_markdown_table,
+    parse_table_options,
+    render_table_image,
+)
 
 if TYPE_CHECKING:
     from src.services.command_templates import TemplateRenderContext
@@ -26,6 +36,8 @@ if TYPE_CHECKING:
 BLACK = 0
 WHITE = 255
 PLAIN_TEXT_COLS = 42  # Epson TM-T88IV Font A printable width (42 chars/line)
+_TABLE_DIRECTIVE_RE = re.compile(r"^\{\{\s*table(?:\s+(.*?))?\s*\}\}$", re.IGNORECASE)
+_MAZE_DIRECTIVE_RE = re.compile(r"^\{\{\s*maze(?:\s+(.*?))?\s*\}\}$", re.IGNORECASE)
 
 
 def _resolve_hourly_points(weather: WeatherData) -> list[HourlyTempPoint]:
@@ -71,6 +83,7 @@ def _draw_receipt_temp_graph(
     weather: WeatherData,
     now: datetime,
     font_scale: float = 1.0,
+    title: str = "TODAY'S TEMPERATURE",
 ) -> None:
     """Draw a crisp 1-bit monochrome 24-hour temperature graph tailored for 80mm thermal paper."""
     pts = _resolve_hourly_points(weather)
@@ -94,7 +107,7 @@ def _draw_receipt_temp_graph(
 
     # Top header row inside graph card
     hdr_y = y0 + 9
-    title_txt = "TODAY'S TEMPERATURE"
+    title_txt = title or "TODAY'S TEMPERATURE"
     tbbox = draw.textbbox((0, 0), title_txt, font=hdr_font)
     draw.text((x0 + 12, hdr_y - tbbox[1]), title_txt, fill=BLACK, font=hdr_font)
 
@@ -234,6 +247,31 @@ class RenderedReceipt:
     escpos_ops: list[tuple[Any, ...]] = field(default_factory=list)  # Structured native ESC/POS ops
 
 
+def _draw_checkbox_glyph(
+    draw: ImageDraw.ImageDraw,
+    x: int,
+    y: int,
+    size: int,
+    checked: bool,
+    style: str,
+) -> None:
+    if style == "circle":
+        draw.ellipse((x, y, x + size, y + size), outline=BLACK, width=2)
+        if checked:
+            draw.ellipse((x + 5, y + 5, x + size - 5, y + size - 5), fill=BLACK)
+    elif style == "brackets":
+        bf = get_font(20, bold=True, mono=True)
+        draw.text((x - 2, y - 2), "[X]" if checked else "[ ]", fill=BLACK, font=bf)
+    else:  # box
+        draw.rectangle((x, y, x + size, y + size), outline=BLACK, width=2)
+        if checked:
+            draw.line(
+                [(x + 4, y + size // 2), (x + size // 2 - 1, y + size - 4), (x + size - 4, y + 4)],
+                fill=BLACK,
+                width=3,
+            )
+
+
 class _ReceiptCanvasBuilder:
     """Two-pass or dynamic-height vertical builder for crisp thermal receipts + fast native ESC/POS."""
 
@@ -298,26 +336,56 @@ class _ReceiptCanvasBuilder:
         style: str,
         font_size: int,
     ) -> None:
-        self.escpos_ops.append(("checkbox", title, subtitle, checked, style))
         font = get_font(font_size, bold=False)
         sub_font = get_font(max(14, int(font_size * 0.78)), bold=False)
         box_w = 22
         indent = box_w + 14
         lines = wrap_text(self._measure_draw, title, font, self.content_w - indent)
+        sub_lines = wrap_text(self._measure_draw, subtitle, sub_font, self.content_w - indent) if subtitle else []
+
         start_y = self._y
         self._ops.append(("checkbox", self.margin_x, start_y, box_w, checked, style))
-        for line in lines:
+
+        # Track relative layout so we can also build a tight left-aligned 1-bit strip
+        # for real drawn square boxes / circles in native ESC/POS mode
+        strip_texts: list[tuple[int, str, object]] = []
+        rel_y = 0
+        max_x = box_w + 2
+
+        for idx, line in enumerate(lines):
             bbox = self._measure_draw.textbbox((0, 0), line, font=font)
+            w = bbox[2] - bbox[0]
             h = bbox[3] - bbox[1]
             self._ops.append(("text", self.margin_x + indent, self._y - bbox[1] + 1, line, font))
-            self._y += max(h + 6, box_w + 2 if line == lines[0] else h + 6)
-        if subtitle:
-            for sline in wrap_text(self._measure_draw, subtitle, sub_font, self.content_w - indent):
-                sbbox = self._measure_draw.textbbox((0, 0), sline, font=sub_font)
-                sh = sbbox[3] - sbbox[1]
-                self._ops.append(("text", self.margin_x + indent, self._y - sbbox[1], sline, sub_font))
-                self._y += sh + 5
+            strip_texts.append((rel_y - bbox[1] + 1, line, font))
+            max_x = max(max_x, indent + w + 2)
+            step = max(h + 6, box_w + 2 if idx == 0 else h + 6)
+            self._y += step
+            rel_y += step
+        for sline in sub_lines:
+            sbbox = self._measure_draw.textbbox((0, 0), sline, font=sub_font)
+            sw = sbbox[2] - sbbox[0]
+            sh = sbbox[3] - sbbox[1]
+            self._ops.append(("text", self.margin_x + indent, self._y - sbbox[1], sline, sub_font))
+            strip_texts.append((rel_y - sbbox[1], sline, sub_font))
+            max_x = max(max_x, indent + sw + 2)
+            self._y += sh + 5
+            rel_y += sh + 5
         self._y += 8
+
+        if style in ("box", "circle"):
+            strip_w = min(self.content_w, 512, max(32, ((max_x + 7) // 8) * 8))
+            strip_h = max(box_w + 4, rel_y + 2)
+            strip_img = Image.new("L", (strip_w, strip_h), WHITE)
+            sdraw = ImageDraw.Draw(strip_img)
+            _draw_checkbox_glyph(sdraw, 0, 0, box_w, checked, style)
+            for ty, txt, fnt in strip_texts:
+                sdraw.text((indent, ty), txt, fill=BLACK, font=fnt)
+            self.escpos_ops.append(
+                ("checkbox", title, subtitle, checked, style, strip_img.convert("1", dither=Image.Dither.NONE))
+            )
+        else:
+            self.escpos_ops.append(("checkbox", title, subtitle, checked, style, None))
 
     def key_value_row(self, left: str, right: str, font_size: int, bold_left: bool = True) -> None:
         self.escpos_ops.append(("key_value", left, right, bold_left))
@@ -358,9 +426,15 @@ class _ReceiptCanvasBuilder:
             self.escpos_ops.append(("image", img_1, True))
         self._y += img_1.height + 12
 
-    def temperature_graph(self, weather: WeatherData, now: datetime, font_scale: float = 1.0) -> None:
+    def temperature_graph(
+        self,
+        weather: WeatherData,
+        now: datetime,
+        font_scale: float = 1.0,
+        title: str = "TODAY'S TEMPERATURE",
+    ) -> None:
         chart_h = max(185, int(204 * max(0.85, min(1.25, font_scale))))
-        self._ops.append(("temp_graph", self._y, chart_h, weather, now, font_scale))
+        self._ops.append(("temp_graph", self._y, chart_h, weather, now, font_scale, title))
         # Also build a standalone compact graph bitmap for fast buffered GS ( L printing
         graph_w = min(self.content_w, 512)
         graph_img = Image.new("L", (graph_w, chart_h + 2), WHITE)
@@ -375,9 +449,28 @@ class _ReceiptCanvasBuilder:
             weather,
             now,
             font_scale=font_scale,
+            title=title,
         )
         self.escpos_ops.append(("image", graph_img.convert("1", dither=Image.Dither.NONE), True))
         self._y += chart_h + 12
+
+    def table_block(self, table: ParsedTable, font_scale: float = 1.0) -> None:
+        """Render a styled 1-bit table (borders + patterned fills) for preview & native ESC/POS."""
+        tbl_img = render_table_image(table, width_px=self.content_w, font_scale=font_scale)
+        x = (self.width - tbl_img.width) // 2
+        self._ops.append(("image", x, self._y, tbl_img))
+        self.escpos_ops.append(("image", tbl_img, True))
+        self._y += tbl_img.height + 10
+
+    def maze_block(self, options: MazeOptions, font_scale: float = 1.0) -> str:
+        """Generate and embed a random 1-bit monochrome maze puzzle."""
+        maze_w = min(self.content_w, 512)
+        maze_img, summary = render_maze_image(options, width_px=maze_w, font_scale=font_scale)
+        x = (self.width - maze_img.width) // 2
+        self._ops.append(("image", x, self._y, maze_img))
+        self.escpos_ops.append(("image", maze_img, True))
+        self._y += maze_img.height + 10
+        return summary
 
     def ascii_block(self, lines: list[str], base_font_size: int = 18) -> None:
         """Render exact-spacing monospace ASCII art scaled cleanly to fit receipt width."""
@@ -446,22 +539,12 @@ class _ReceiptCanvasBuilder:
                 draw.text((self.margin_x + 10, ty), title, fill=WHITE, font=font)
             elif kind == "checkbox":
                 _, x, y, size, checked, style = op
-                if style == "circle":
-                    draw.ellipse((x, y, x + size, y + size), outline=BLACK, width=2)
-                    if checked:
-                        draw.ellipse((x + 5, y + 5, x + size - 5, y + size - 5), fill=BLACK)
-                elif style == "brackets":
-                    bf = get_font(20, bold=True, mono=True)
-                    draw.text((x - 2, y - 2), "[X]" if checked else "[ ]", fill=BLACK, font=bf)
-                else:  # box
-                    draw.rectangle((x, y, x + size, y + size), outline=BLACK, width=2)
-                    if checked:
-                        draw.line([(x + 4, y + size // 2), (x + size // 2 - 1, y + size - 4), (x + size - 4, y + 4)], fill=BLACK, width=3)
+                _draw_checkbox_glyph(draw, x, y, size, checked, style)
             elif kind == "image":
                 _, x, y, img_1 = op
                 canvas.paste(img_1.convert("L"), (x, y))
             elif kind == "temp_graph":
-                _, y, chart_h, weather, now, font_scale = op
+                _, y, chart_h, weather, now, font_scale, title = op
                 _draw_receipt_temp_graph(
                     canvas,
                     draw,
@@ -472,6 +555,7 @@ class _ReceiptCanvasBuilder:
                     weather,
                     now,
                     font_scale=font_scale,
+                    title=title,
                 )
 
         return canvas.convert("1", dither=Image.Dither.NONE)
@@ -487,113 +571,21 @@ class ReceiptRenderer:
         printer_width_px: int = 576,
         now: Optional[datetime] = None,
     ) -> RenderedReceipt:
+        from src.services.command_templates import build_morning_render_context_sync
+
         now = now or datetime.now()
-        s = design.font_scale
-        b = _ReceiptCanvasBuilder(width=printer_width_px)
-        plain: list[str] = []
-
-        # Header
-        if design.header_title:
-            b.centered_text(design.header_title, int(34 * s), bold=True)
-            plain.append(design.header_title.center(PLAIN_TEXT_COLS))
-        if design.header_subtitle:
-            b.centered_text(design.header_subtitle, int(20 * s), bold=False)
-            plain.append(design.header_subtitle.center(PLAIN_TEXT_COLS))
-        if design.show_date:
-            date_str = now.strftime(design.date_format)
-            b.centered_text(date_str, int(20 * s), bold=True)
-            plain.append(date_str.center(PLAIN_TEXT_COLS))
-
-        b.divider(design.divider_style)
-        plain.append("-" * PLAIN_TEXT_COLS)
-
-        # Render sections in user-configured order
-        for section in design.section_order:
-            if section == "weather" and design.show_weather:
-                b.section_heading("WEATHER", int(20 * s))
-                plain.append("[WEATHER]")
-                if weather:
-                    line1 = f"{weather.location_name}: {round(weather.temperature)}°{weather.unit} ({weather.condition})"
-                    b.left_text(line1, int(22 * s), bold=True)
-                    plain.append(line1)
-                    meta = f"Feels like {round(weather.feels_like)}°{weather.unit}"
-                    if weather.humidity is not None:
-                        meta += f"  |  Humidity {weather.humidity}%"
-                    b.left_text(meta, int(18 * s))
-                    plain.append(meta)
-                    if weather.forecast:
-                        today_fc = weather.forecast[0]
-                        fc_line = f"Range: {round(today_fc.temp_min)}° - {round(today_fc.temp_max)}°{weather.unit}"
-                        if today_fc.precip_prob is not None:
-                            fc_line += f"  |  Rain chance {today_fc.precip_prob}%"
-                        b.left_text(fc_line, int(18 * s))
-                        plain.append(fc_line)
-                else:
-                    b.left_text("Weather data unavailable", int(18 * s))
-                    plain.append("Weather data unavailable")
-                b.spacer(8)
-                plain.append("")
-
-            elif section == "calendar" and design.show_calendar:
-                b.section_heading("TODAY'S SCHEDULE", int(20 * s))
-                plain.append("[TODAY'S SCHEDULE]")
-                today_date = now.date()
-                todays_events = [e for e in events if e.start.date() == today_date]
-                if not todays_events:
-                    b.left_text("No events scheduled for today.", int(19 * s))
-                    plain.append("No events scheduled for today.")
-                else:
-                    for ev in todays_events:
-                        t_str = "ALL DAY" if ev.all_day else ev.start.strftime("%H:%M")
-                        if not ev.all_day and ev.end and ev.end > ev.start:
-                            t_str += f"-{ev.end.strftime('%H:%M')}"
-                        desc = ev.title + (f" (@ {ev.location})" if ev.location else "")
-                        b.key_value_row(t_str, desc, int(20 * s))
-                        plain.append(f"{t_str:<12} {desc}")
-                b.spacer(8)
-                plain.append("")
-
-            elif section == "chores" and design.show_chores:
-                b.section_heading("TODAY'S CHORES & TASKS", int(20 * s))
-                plain.append("[TODAY'S CHORES & TASKS]")
-                pending_or_all = tasks
-                if not pending_or_all:
-                    b.left_text("No chores or tasks for today.", int(19 * s))
-                    plain.append("No chores or tasks for today.")
-                else:
-                    for task in pending_or_all:
-                        sub_parts = []
-                        if task.due_time:
-                            sub_parts.append(f"Due {task.due_time}")
-                        if task.notes:
-                            sub_parts.append(task.notes)
-                        subtitle = " - ".join(sub_parts)
-                        b.checkbox_item(
-                            title=task.title,
-                            subtitle=subtitle,
-                            checked=task.completed,
-                            style=design.checkbox_style,
-                            font_size=int(21 * s),
-                        )
-                        mark = "[X]" if task.completed else "[ ]"
-                        plain.append(f"{mark} {task.title}" + (f" ({subtitle})" if subtitle else ""))
-                b.spacer(8)
-                plain.append("")
-
-            elif section == "notes" and design.show_notes and design.custom_note.strip():
-                b.divider(design.divider_style)
-                b.centered_text(design.custom_note.strip(), int(20 * s), bold=False)
-                plain.append(design.custom_note.strip())
-                b.spacer(6)
-
-        if design.footer_text.strip():
-            b.divider(design.divider_style)
-            b.centered_text(design.footer_text.strip(), int(16 * s), bold=False)
-            b.centered_text(f"Printed {now.strftime('%Y-%m-%d %H:%M')}", int(14 * s), bold=False)
-            plain.append("-" * PLAIN_TEXT_COLS)
-            plain.append(design.footer_text.strip().center(PLAIN_TEXT_COLS))
-
-        return RenderedReceipt(image=b.build(), plain_text="\n".join(plain), escpos_ops=b.escpos_ops)
+        ctx = build_morning_render_context_sync(
+            design=design,
+            weather=weather,
+            events=events,
+            tasks=tasks,
+            now=now,
+        )
+        return self.render_command_template_receipt(
+            ctx=ctx,
+            printer_width_px=printer_width_px,
+            now=now,
+        )
 
     def render_text_receipt(
         self,
@@ -674,8 +666,8 @@ class ReceiptRenderer:
         printer_width_px: int = 576,
         now: Optional[datetime] = None,
     ) -> RenderedReceipt:
-        """Render a user-defined CLI command template with live dynamic blocks & ASCII art."""
-        from src.services.command_templates import interpolate_text
+        """Render a user-defined CLI command or morning template with live dynamic blocks & ASCII art."""
+        from src.services.command_templates import interpolate_text, parse_bool_attr, safe_strftime
 
         now = now or datetime.now()
         tpl = ctx.template
@@ -695,7 +687,7 @@ class ReceiptRenderer:
             b.centered_text(hdr_sub, int(19 * s), bold=False)
             plain.append(hdr_sub.center(PLAIN_TEXT_COLS))
         if tpl.show_date:
-            date_str = now.strftime("%A, %d %b %Y · %H:%M")
+            date_str = safe_strftime(now, ctx.date_format, fallback="%A, %d %b %Y · %H:%M")
             b.centered_text(date_str, int(16 * s), bold=False)
             plain.append(date_str.center(PLAIN_TEXT_COLS))
         if has_header and tpl.divider_style != "none":
@@ -720,44 +712,134 @@ class ReceiptRenderer:
                 plain.extend(ascii_lines)
                 continue
 
+            # Random maze puzzle block ({{maze shape=... difficulty=...}})
+            maze_dir_match = _MAZE_DIRECTIVE_RE.match(stripped)
+            if maze_dir_match:
+                maze_opts = parse_maze_options(interpolate_text(maze_dir_match.group(1) or "", vals))
+                summary = b.maze_block(maze_opts, font_scale=s)
+                plain.append(summary)
+                idx += 1
+                continue
+
+            # Styled table block ({{table ...}} followed by | pipe | rows |) or standalone pipe table
+            tbl_dir_match = _TABLE_DIRECTIVE_RE.match(stripped)
+            standalone_unframed_tbl = (
+                not tbl_dir_match
+                and not is_table_pipe_line(stripped)
+                and is_table_pipe_line(stripped, allow_unframed=True)
+                and (idx + 1 < len(raw_lines))
+                and is_table_pipe_line(raw_lines[idx + 1], allow_unframed=True)
+            )
+            if tbl_dir_match or is_table_pipe_line(stripped) or standalone_unframed_tbl:
+                tbl_opts = (
+                    parse_table_options(interpolate_text(tbl_dir_match.group(1) or "", vals))
+                    if tbl_dir_match
+                    else parse_table_options("")
+                )
+                allow_unframed = bool(tbl_dir_match or standalone_unframed_tbl)
+                if tbl_dir_match:
+                    idx += 1
+                    # Allow an optional blank line between {{table ...}} and the first pipe row
+                    look = idx
+                    while look < len(raw_lines) and not raw_lines[look].strip():
+                        look += 1
+                    if look < len(raw_lines) and is_table_pipe_line(raw_lines[look], allow_unframed=True):
+                        idx = look
+                pipe_lines: list[str] = []
+                while idx < len(raw_lines) and is_table_pipe_line(raw_lines[idx], allow_unframed=allow_unframed):
+                    pipe_lines.append(raw_lines[idx])
+                    idx += 1
+                parsed_tbl = parse_markdown_table(
+                    pipe_lines,
+                    options=tbl_opts,
+                    interpolate=lambda t: interpolate_text(t, vals),
+                    allow_unframed=allow_unframed,
+                )
+                if parsed_tbl is not None:
+                    b.table_block(parsed_tbl, font_scale=s)
+                    plain.extend(format_table_plain_text(parsed_tbl, max_cols=PLAIN_TEXT_COLS))
+                continue
+
+            opts = ctx.block_options.get(stripped, {})
+
+            # Standalone 24-hour temperature graph block
+            if stripped in ctx.weather_graph_blocks:
+                w = ctx.weather_graph_blocks[stripped]
+                if w is None:
+                    b.left_text("Weather data unavailable", int(18 * s))
+                    plain.append("Weather data unavailable")
+                else:
+                    graph_title = opts.get("title") or opts.get("graph_title") or "TODAY'S TEMPERATURE"
+                    b.temperature_graph(w, now=now, font_scale=s, title=graph_title)
+                    plain.extend(_format_plain_hourly_summary(w))
+                b.spacer(6)
+                idx += 1
+                continue
+
             # Dynamic live data blocks
             if stripped in ctx.weather_blocks:
                 w = ctx.weather_blocks[stripped]
-                cur_line = f"{w.location_name}: {round(w.temperature)}°{w.unit} ({w.condition})"
-                b.left_text(cur_line, int(22 * s), bold=True)
-                plain.append(cur_line)
-                meta_parts = [f"Feels {round(w.feels_like)}°{w.unit}"]
-                if w.humidity is not None:
-                    meta_parts.append(f"Hum {w.humidity}%")
-                if w.wind_speed is not None:
-                    meta_parts.append(f"Wind {round(w.wind_speed)} km/h")
-                meta_str = "  |  ".join(meta_parts)
-                b.left_text(meta_str, int(17 * s))
-                plain.append(meta_str)
-                b.spacer(6)
-                b.temperature_graph(w, now=now, font_scale=s)
-                plain.extend(_format_plain_hourly_summary(w))
-                if w.forecast:
-                    b.spacer(4)
-                    if len(w.forecast) > 1:
-                        b.section_heading(f"{len(w.forecast)}-DAY FORECAST", int(18 * s))
-                        plain.append(f"[{len(w.forecast)}-DAY FORECAST]")
-                    for day in w.forecast:
-                        temps = f"{round(day.temp_min)}°/{round(day.temp_max)}°"
-                        pop = f" ({day.precip_prob}%)" if day.precip_prob is not None else ""
-                        right_val = f"{temps}  {day.condition}{pop}"
-                        b.key_value_row(day.day_label, right_val, int(18 * s))
-                        plain.append(f"{day.day_label:<10} {right_val}")
+                if w is None:
+                    b.left_text("Weather data unavailable", int(18 * s))
+                    plain.append("Weather data unavailable")
+                else:
+                    cur_line = f"{w.location_name}: {round(w.temperature)}°{w.unit} ({w.condition})"
+                    b.left_text(cur_line, int(22 * s), bold=True)
+                    plain.append(cur_line)
+                    meta_parts = [f"Feels {round(w.feels_like)}°{w.unit}"]
+                    if w.humidity is not None:
+                        meta_parts.append(f"Hum {w.humidity}%")
+                    if w.wind_speed is not None:
+                        meta_parts.append(f"Wind {round(w.wind_speed)} km/h")
+                    meta_str = "  |  ".join(meta_parts)
+                    b.left_text(meta_str, int(17 * s))
+                    plain.append(meta_str)
+                    show_graph = parse_bool_attr(opts.get("graph"), default=True)
+                    if show_graph:
+                        b.spacer(6)
+                        graph_title = opts.get("graph_title") or opts.get("title") or "TODAY'S TEMPERATURE"
+                        b.temperature_graph(w, now=now, font_scale=s, title=graph_title)
+                        plain.extend(_format_plain_hourly_summary(w))
+                    show_forecast = parse_bool_attr(opts.get("forecast"), default=True)
+                    if show_forecast and w.forecast:
+                        b.spacer(4)
+                        if len(w.forecast) > 1:
+                            b.section_heading(f"{len(w.forecast)}-DAY FORECAST", int(18 * s))
+                            plain.append(f"[{len(w.forecast)}-DAY FORECAST]")
+                        for day in w.forecast:
+                            temps = f"{round(day.temp_min)}°/{round(day.temp_max)}°"
+                            pop = f" ({day.precip_prob}%)" if day.precip_prob is not None else ""
+                            right_val = f"{temps}  {day.condition}{pop}"
+                            b.key_value_row(day.day_label, right_val, int(18 * s))
+                            plain.append(f"{day.day_label:<10} {right_val}")
                 b.spacer(6)
                 idx += 1
                 continue
 
             if stripped in ctx.reminders_blocks:
                 scope, tasks = ctx.reminders_blocks[stripped]
+                cb_style = opts.get("style", "").strip().lower() or (ctx.checkbox_style or "")
                 if not tasks:
-                    msg = f"No reminders for {scope}."
+                    msg = opts.get("empty") or f"No reminders for {scope}."
                     b.left_text(msg, int(19 * s))
                     plain.append(msg)
+                elif cb_style in ("box", "circle", "brackets"):
+                    for t in tasks:
+                        sub_parts = []
+                        if t.due_time:
+                            sub_parts.append(f"Due {t.due_time}")
+                        if t.notes:
+                            sub_parts.append(t.notes)
+                        subtitle = " · ".join(sub_parts)
+                        b.checkbox_item(
+                            title=t.title,
+                            subtitle=subtitle,
+                            checked=t.completed,
+                            style=cb_style,
+                            font_size=int(20 * s),
+                        )
+                        mark = "[X]" if t.completed else "[ ]"
+                        plain.append(f"{mark} {t.title}" + (f" ({subtitle})" if subtitle else ""))
                 else:
                     for t in tasks:
                         sub_parts = []
@@ -777,11 +859,14 @@ class ReceiptRenderer:
 
             if stripped in ctx.calendar_blocks:
                 cal_label, cal_events = ctx.calendar_blocks[stripped]
-                b.section_heading(cal_label, int(18 * s))
-                plain.append(f"[{cal_label}]")
+                show_heading = parse_bool_attr(opts.get("heading"), default=True)
+                if show_heading:
+                    b.section_heading(cal_label, int(18 * s))
+                    plain.append(f"[{cal_label}]")
                 if not cal_events:
-                    b.left_text("No scheduled events.", int(19 * s))
-                    plain.append("No scheduled events.")
+                    empty_msg = opts.get("empty") or "No scheduled events."
+                    b.left_text(empty_msg, int(19 * s))
+                    plain.append(empty_msg)
                 else:
                     last_day = None
                     for ev in cal_events:
@@ -832,6 +917,8 @@ class ReceiptRenderer:
             if tpl.divider_style != "none":
                 b.divider(tpl.divider_style)
             b.centered_text(footer, int(15 * s), bold=False)
+            if ctx.show_footer_timestamp:
+                b.centered_text(f"Printed {now.strftime('%Y-%m-%d %H:%M')}", int(14 * s), bold=False)
             plain.append(footer.center(PLAIN_TEXT_COLS))
 
         return RenderedReceipt(image=b.build(), plain_text="\n".join(plain), escpos_ops=b.escpos_ops)

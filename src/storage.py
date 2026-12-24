@@ -6,7 +6,7 @@ import json
 import sqlite3
 import threading
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
@@ -99,6 +99,16 @@ class Storage:
                     body TEXT DEFAULT '',
                     updated_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS telegram_print_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    chat_id INTEGER NOT NULL,
+                    timestamp TEXT NOT NULL,
+                    command TEXT DEFAULT ''
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_tg_print_chat_ts
+                    ON telegram_print_events (chat_id, timestamp);
                 """
             )
 
@@ -417,98 +427,9 @@ class Storage:
     # Telegram Command Receipt Templates
     # ------------------------------------------------------------------
     def _seed_default_templates(self, conn: sqlite3.Connection) -> None:
-        seeded = conn.execute(
-            "SELECT 1 FROM app_settings WHERE key = 'seeded_command_templates'"
-        ).fetchone()
-        if seeded:
-            return
         now_iso = datetime.now().isoformat(timespec="seconds")
-        defaults = [
-            CommandTemplate(
-                id="tpl-weather",
-                command="weather",
-                name="Weather Report",
-                description="Print current weather and forecast (today, week, N days, or custom city).",
-                usage="/weather [today|week|<days>] [location <city>] [--days <1-14>] [--location <city>]",
-                header_title="WEATHER REPORT",
-                header_subtitle="{location_label}",
-                show_date=True,
-                divider_style="dashed",
-                footer_text="Open-Meteo Live Forecast",
-                parameters=[
-                    CommandParameter(name="days", short="d", default="1", description="Forecast days (1-14, or 'week')"),
-                    CommandParameter(name="location", short="l", default="", description="Optional city name"),
-                ],
-                body="{{weather days={days} location={location}}}",
-            ),
-            CommandTemplate(
-                id="tpl-reminders",
-                command="reminders",
-                name="Reminders & Chores",
-                description="Print reminders and chores for today, tomorrow, or all pending.",
-                usage="/reminders [today|tomorrow|all] [--day <today|tomorrow|all>]",
-                header_title="REMINDERS",
-                header_subtitle="Scope: {day}",
-                show_date=True,
-                divider_style="dashed",
-                footer_text="",
-                parameters=[
-                    CommandParameter(name="day", short="d", default="today", description="today, tomorrow, or all"),
-                ],
-                body="{{reminders day={day}}}",
-            ),
-            CommandTemplate(
-                id="tpl-calendar",
-                command="calendar",
-                name="Calendar Schedule",
-                description="Print upcoming calendar events for today, tomorrow, week, or N days.",
-                usage="/calendar [today|tomorrow|week|<days>] [--days <1-14>]",
-                header_title="CALENDAR",
-                header_subtitle="",
-                show_date=True,
-                divider_style="dashed",
-                footer_text="",
-                parameters=[
-                    CommandParameter(name="days", short="d", default="1", description="Number of days (1-14 or 'week')"),
-                    CommandParameter(name="day", short="", default="today", description="Start day: today or tomorrow"),
-                ],
-                body="{{calendar days={days} day={day}}}",
-            ),
-            CommandTemplate(
-                id="tpl-message",
-                command="message",
-                name="Message Note",
-                description="Print a custom message receipt with optional title.",
-                usage="/message [--title <heading>] <your message>",
-                header_title="{title}",
-                header_subtitle="From {sender}",
-                show_date=True,
-                divider_style="dashed",
-                footer_text="",
-                parameters=[
-                    CommandParameter(name="message", short="m", default="", description="Message text to print"),
-                    CommandParameter(name="title", short="t", default="MESSAGE", description="Receipt header title"),
-                ],
-                body="{message}",
-            ),
-            CommandTemplate(
-                id="tpl-ascii",
-                command="ascii",
-                name="ASCII Art Receipt",
-                description="Print crisp monospace ASCII art with an optional caption.",
-                usage="/ascii [caption text]",
-                header_title="",
-                header_subtitle="",
-                show_date=False,
-                divider_style="none",
-                footer_text="",
-                parameters=[
-                    CommandParameter(name="caption", short="c", default="Have a great day!", description="Caption under art"),
-                ],
-                body="```\n   ( (\n    ) )\n  ........\n  |      |]\n  \\      /\n   `----'\n```\n^ {caption}",
-            ),
-        ]
-        for tpl in defaults:
+
+        def _insert_tpl(tpl: CommandTemplate) -> None:
             conn.execute(
                 """
                 INSERT OR IGNORE INTO command_templates
@@ -534,10 +455,137 @@ class Storage:
                     now_iso,
                 ),
             )
-        conn.execute(
-            "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)",
-            ("seeded_command_templates", "1", now_iso),
+
+        maze_tpl = CommandTemplate(
+            id="tpl-maze",
+            command="maze",
+            name="Random Maze Puzzle",
+            description="Generate a solvable random maze (square, round, free, diamond, or hex) with difficulty level.",
+            usage="/maze [square|round|free|diamond|hex] [easy|medium|hard|expert]",
+            header_title="MAZE PUZZLE",
+            header_subtitle="{shape} · {difficulty}",
+            show_date=False,
+            divider_style="dashed",
+            footer_text="Start at S — reach E!",
+            parameters=[
+                CommandParameter(name="shape", short="s", default="square", description="square, round, free, diamond, or hex"),
+                CommandParameter(name="difficulty", short="d", default="medium", description="easy, medium, hard, or expert"),
+            ],
+            body="{{maze shape={shape} difficulty={difficulty}}}",
         )
+
+        seeded = conn.execute(
+            "SELECT 1 FROM app_settings WHERE key = 'seeded_command_templates'"
+        ).fetchone()
+        if not seeded:
+            defaults = [
+                CommandTemplate(
+                    id="tpl-weather",
+                    command="weather",
+                    name="Weather Report",
+                    description="Print current weather and forecast (today, week, N days, or custom city).",
+                    usage="/weather [today|week|<days>] [location <city>] [--days <1-14>] [--location <city>]",
+                    header_title="WEATHER REPORT",
+                    header_subtitle="{location_label}",
+                    show_date=True,
+                    divider_style="dashed",
+                    footer_text="Open-Meteo Live Forecast",
+                    parameters=[
+                        CommandParameter(name="days", short="d", default="1", description="Forecast days (1-14, or 'week')"),
+                        CommandParameter(name="location", short="l", default="", description="Optional city name"),
+                    ],
+                    body="{{weather days={days} location={location}}}",
+                ),
+                CommandTemplate(
+                    id="tpl-reminders",
+                    command="reminders",
+                    name="Reminders & Chores",
+                    description="Print reminders and chores for today, tomorrow, or all pending.",
+                    usage="/reminders [today|tomorrow|all] [--day <today|tomorrow|all>]",
+                    header_title="REMINDERS",
+                    header_subtitle="Scope: {day}",
+                    show_date=True,
+                    divider_style="dashed",
+                    footer_text="",
+                    parameters=[
+                        CommandParameter(name="day", short="d", default="today", description="today, tomorrow, or all"),
+                    ],
+                    body="{{reminders day={day}}}",
+                ),
+                CommandTemplate(
+                    id="tpl-calendar",
+                    command="calendar",
+                    name="Calendar Schedule",
+                    description="Print upcoming calendar events for today, tomorrow, week, or N days.",
+                    usage="/calendar [today|tomorrow|week|<days>] [--days <1-14>]",
+                    header_title="CALENDAR",
+                    header_subtitle="",
+                    show_date=True,
+                    divider_style="dashed",
+                    footer_text="",
+                    parameters=[
+                        CommandParameter(name="days", short="d", default="1", description="Number of days (1-14 or 'week')"),
+                        CommandParameter(name="day", short="", default="today", description="Start day: today or tomorrow"),
+                    ],
+                    body="{{calendar days={days} day={day}}}",
+                ),
+                CommandTemplate(
+                    id="tpl-message",
+                    command="message",
+                    name="Message Note",
+                    description="Print a custom message receipt with optional title.",
+                    usage="/message [--title <heading>] <your message>",
+                    header_title="{title}",
+                    header_subtitle="From {sender}",
+                    show_date=True,
+                    divider_style="dashed",
+                    footer_text="",
+                    parameters=[
+                        CommandParameter(name="message", short="m", default="", description="Message text to print"),
+                        CommandParameter(name="title", short="t", default="MESSAGE", description="Receipt header title"),
+                    ],
+                    body="{message}",
+                ),
+                CommandTemplate(
+                    id="tpl-ascii",
+                    command="ascii",
+                    name="ASCII Art Receipt",
+                    description="Print crisp monospace ASCII art with an optional caption.",
+                    usage="/ascii [caption text]",
+                    header_title="",
+                    header_subtitle="",
+                    show_date=False,
+                    divider_style="none",
+                    footer_text="",
+                    parameters=[
+                        CommandParameter(name="caption", short="c", default="Have a great day!", description="Caption under art"),
+                    ],
+                    body="```\n   ( (\n    ) )\n  ........\n  |      |]\n  \\      /\n   `----'\n```\n^ {caption}",
+                ),
+                maze_tpl,
+            ]
+            for tpl in defaults:
+                _insert_tpl(tpl)
+            conn.execute(
+                "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)",
+                ("seeded_command_templates", "1", now_iso),
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)",
+                ("seeded_maze_template", "1", now_iso),
+            )
+            return
+
+        # Seed /maze once on existing databases without overwriting user customizations
+        maze_seeded = conn.execute(
+            "SELECT 1 FROM app_settings WHERE key = 'seeded_maze_template'"
+        ).fetchone()
+        if not maze_seeded:
+            _insert_tpl(maze_tpl)
+            conn.execute(
+                "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)",
+                ("seeded_maze_template", "1", now_iso),
+            )
 
     def _row_to_template(self, row: sqlite3.Row) -> CommandTemplate:
         try:
@@ -648,3 +696,52 @@ class Storage:
         with self._lock, self._connect() as conn:
             cur = conn.execute("DELETE FROM command_templates WHERE id = ?", (template_id,))
             return cur.rowcount > 0
+
+    # ------------------------------------------------------------------
+    # Telegram Per-Chat Print Usage Tracking
+    # ------------------------------------------------------------------
+    def record_telegram_print(
+        self,
+        chat_id: int,
+        command: str = "",
+        now: Optional[datetime] = None,
+    ) -> None:
+        ref = now or datetime.now()
+        cutoff = (ref - timedelta(days=31)).isoformat(timespec="seconds")
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO telegram_print_events (chat_id, timestamp, command) VALUES (?, ?, ?)",
+                (int(chat_id), ref.isoformat(timespec="seconds"), (command or "")[:64]),
+            )
+            conn.execute("DELETE FROM telegram_print_events WHERE timestamp < ?", (cutoff,))
+
+    def count_telegram_prints_since(self, chat_id: int, since: datetime) -> int:
+        since_iso = since.isoformat(timespec="seconds")
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM telegram_print_events WHERE chat_id = ? AND timestamp >= ?",
+                (int(chat_id), since_iso),
+            ).fetchone()
+            return int(row["cnt"]) if row else 0
+
+    def get_oldest_telegram_print_since(self, chat_id: int, since: datetime) -> Optional[datetime]:
+        since_iso = since.isoformat(timespec="seconds")
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT timestamp FROM telegram_print_events WHERE chat_id = ? AND timestamp >= ? ORDER BY timestamp ASC LIMIT 1",
+                (int(chat_id), since_iso),
+            ).fetchone()
+            if not row:
+                return None
+            try:
+                return datetime.fromisoformat(row["timestamp"])
+            except ValueError:
+                return None
+
+    def clear_telegram_print_usage(self, chat_id: Optional[int] = None) -> int:
+        with self._lock, self._connect() as conn:
+            if chat_id is None:
+                cur = conn.execute("DELETE FROM telegram_print_events")
+            else:
+                cur = conn.execute("DELETE FROM telegram_print_events WHERE chat_id = ?", (int(chat_id),))
+            return cur.rowcount

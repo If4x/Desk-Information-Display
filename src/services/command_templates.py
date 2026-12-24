@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import re
 import shlex
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Optional
 
-from src.models import CalendarEvent, CommandTemplate, TaskItem, WeatherData
+from src.models import CalendarEvent, CommandTemplate, ReceiptDesignConfig, TaskItem, WeatherData
 from src.services.weather import fetch_weather_for_query
 
 if TYPE_CHECKING:
@@ -31,9 +31,58 @@ class ParsedCommandArgs:
 class TemplateRenderContext:
     template: CommandTemplate
     values: dict[str, str]
-    weather_blocks: dict[str, WeatherData]
+    weather_blocks: dict[str, Optional[WeatherData]]
     reminders_blocks: dict[str, tuple[str, list[TaskItem]]]
     calendar_blocks: dict[str, tuple[str, list[CalendarEvent]]]
+    weather_graph_blocks: dict[str, Optional[WeatherData]] = field(default_factory=dict)
+    block_options: dict[str, dict[str, str]] = field(default_factory=dict)
+    date_format: str = "%A, %d %b %Y · %H:%M"
+    checkbox_style: Optional[str] = None
+    show_footer_timestamp: bool = False
+
+
+def parse_bool_attr(val: Optional[str], default: bool = True) -> bool:
+    if val is None or val == "":
+        return default
+    low = str(val).strip().lower()
+    if low in ("0", "false", "no", "off", "none"):
+        return False
+    if low in ("1", "true", "yes", "on"):
+        return True
+    return default
+
+
+def safe_strftime(dt: datetime, fmt: str, fallback: str = "%A, %d %b %Y") -> str:
+    try:
+        return dt.strftime(fmt or fallback)
+    except (ValueError, TypeError):
+        return dt.strftime(fallback)
+
+
+def slice_weather_days(weather: WeatherData, days: int) -> WeatherData:
+    if len(weather.forecast) <= days:
+        return weather
+    return weather.model_copy(update={"forecast": list(weather.forecast[:days])})
+
+
+def morning_config_to_template(design: ReceiptDesignConfig) -> CommandTemplate:
+    """Convert a ReceiptDesignConfig into a CommandTemplate for unified rendering."""
+    return CommandTemplate(
+        id="morning-briefing",
+        command="morning",
+        name="Good Morning Briefing",
+        description="Scheduled daily morning briefing receipt.",
+        usage="/morning",
+        enabled=True,
+        header_title=design.header_title,
+        header_subtitle=design.header_subtitle,
+        show_date=design.show_date,
+        divider_style=design.divider_style,
+        font_scale=design.font_scale,
+        footer_text=design.footer_text,
+        parameters=[],
+        body=design.body or "",
+    )
 
 
 def split_cli_tokens(raw_args: str) -> list[str]:
@@ -190,6 +239,27 @@ def parse_cli_arguments(
             i += 1
             continue
 
+        # Intuitive shortcuts for maze templates (shape & difficulty)
+        if "shape" in param_names and low in (
+            "square", "sq", "rect", "round", "circle", "circular", "polar",
+            "free", "freeform", "organic", "random", "blob", "diamond", "hex", "hexagon",
+        ):
+            shape_key = param_names["shape"]
+            values[shape_key] = low
+            explicitly_set.add(shape_key)
+            i += 1
+            continue
+
+        if "difficulty" in param_names and low in (
+            "easy", "simple", "low", "medium", "med", "normal",
+            "hard", "high", "difficult", "expert", "extreme", "insane",
+        ):
+            diff_key = param_names["difficulty"]
+            values[diff_key] = low
+            explicitly_set.add(diff_key)
+            i += 1
+            continue
+
         positionals.append(tok)
         i += 1
 
@@ -219,6 +289,7 @@ def parse_cli_arguments(
     # Built-in dynamic context placeholders
     values.setdefault("date", now.strftime("%Y-%m-%d"))
     values.setdefault("date_long", now.strftime("%A, %d %b %Y"))
+    values.setdefault("weekday", now.strftime("%A"))
     values.setdefault("time", now.strftime("%H:%M"))
     values.setdefault("sender", sender or "Web UI")
     values.setdefault("command", template.command)
@@ -263,25 +334,73 @@ def _safe_int(val: Any, default: int, lo: int, hi: int) -> int:
         return default
 
 
+def _populate_weather_placeholders(values: dict[str, str], weather: Optional[WeatherData]) -> None:
+    if weather is None:
+        return
+    u = weather.unit
+    values["location_label"] = weather.location_name
+    values["weather_location"] = weather.location_name
+    values["weather_temp"] = f"{round(weather.temperature)}°{u}"
+    values["weather_feels_like"] = f"{round(weather.feels_like)}°{u}"
+    values["weather_condition"] = weather.condition
+    values["weather_humidity"] = f"{weather.humidity}%" if weather.humidity is not None else ""
+    values["weather_wind"] = f"{round(weather.wind_speed)} km/h" if weather.wind_speed is not None else ""
+    if weather.forecast:
+        today_fc = weather.forecast[0]
+        values["weather_min"] = f"{round(today_fc.temp_min)}°{u}"
+        values["weather_max"] = f"{round(today_fc.temp_max)}°{u}"
+        values["weather_rain"] = f"{today_fc.precip_prob}%" if today_fc.precip_prob is not None else ""
+
+
+async def _resolve_weather_for_block(
+    controller: DeskController,
+    loc: str,
+    days: int,
+    prefer_cached_weather: bool,
+) -> Optional[WeatherData]:
+    if (
+        prefer_cached_weather
+        and not loc
+        and controller.weather_data is not None
+        and len(controller.weather_data.forecast) >= days
+    ):
+        return slice_weather_days(controller.weather_data, days)
+    return await fetch_weather_for_query(controller.config.weather, location=loc, days=days)
+
+
 async def resolve_template_context(
     controller: DeskController,
     template: CommandTemplate,
     raw_args: str,
     sender: str = "Web UI",
     now: Optional[datetime] = None,
+    prefer_cached_weather: bool = False,
+    date_format: str = "%A, %d %b %Y · %H:%M",
+    checkbox_style: Optional[str] = None,
+    show_footer_timestamp: bool = False,
+    extra_values: Optional[dict[str, str]] = None,
 ) -> TemplateRenderContext:
-    """Parse CLI args and asynchronously fetch any dynamic {{weather}} / {{reminders}} / {{calendar}} blocks."""
+    """Parse CLI args and asynchronously fetch any dynamic {{weather}} / {{weather_graph}} / {{reminders}} / {{calendar}} blocks."""
     now = now or datetime.now()
     parsed = parse_cli_arguments(template, raw_args, sender=sender, now=now)
     values = dict(parsed.values)
+    if extra_values:
+        values.update(extra_values)
 
-    # Helpful default label for weather header subtitle
-    default_loc = controller.config.weather.location_name or "Local"
+    # Helpful default label & weather placeholders from current synced weather
+    default_loc = (
+        (controller.weather_data.location_name if controller.weather_data else "")
+        or controller.config.weather.location_name
+        or "Local"
+    )
     values.setdefault("location_label", values.get("location") or default_loc)
+    _populate_weather_placeholders(values, controller.weather_data)
 
-    weather_blocks: dict[str, WeatherData] = {}
+    weather_blocks: dict[str, Optional[WeatherData]] = {}
+    weather_graph_blocks: dict[str, Optional[WeatherData]] = {}
     reminders_blocks: dict[str, tuple[str, list[TaskItem]]] = {}
     calendar_blocks: dict[str, tuple[str, list[CalendarEvent]]] = {}
+    block_options: dict[str, dict[str, str]] = {}
 
     in_code_block = False
     for raw_line in template.body.splitlines():
@@ -296,15 +415,26 @@ async def resolve_template_context(
             continue
         block_name = m.group(1).lower()
         attrs = _parse_block_attrs(m.group(2), values)
+        block_options[stripped] = attrs
 
         if block_name == "weather":
             days = _safe_int(attrs.get("days", values.get("days", "1")), default=1, lo=1, hi=14)
             loc = attrs.get("location", values.get("location", "")).strip()
-            w_data = await fetch_weather_for_query(controller.config.weather, location=loc, days=days)
+            w_data = await _resolve_weather_for_block(
+                controller, loc=loc, days=days, prefer_cached_weather=prefer_cached_weather
+            )
             weather_blocks[stripped] = w_data
-            values["location_label"] = w_data.location_name
+            _populate_weather_placeholders(values, w_data)
 
-        elif block_name == "reminders":
+        elif block_name in ("weather_graph", "temp_graph"):
+            loc = attrs.get("location", values.get("location", "")).strip()
+            w_data = await _resolve_weather_for_block(
+                controller, loc=loc, days=1, prefer_cached_weather=prefer_cached_weather
+            )
+            weather_graph_blocks[stripped] = w_data
+            _populate_weather_placeholders(values, w_data)
+
+        elif block_name in ("reminders", "chores"):
             scope = attrs.get("day", values.get("day", "today")).strip().lower() or "today"
             items = controller.tasks_service.get_tasks_for_scope(scope, now_date=now.date())
             reminders_blocks[stripped] = (scope, items)
@@ -332,6 +462,122 @@ async def resolve_template_context(
         weather_blocks=weather_blocks,
         reminders_blocks=reminders_blocks,
         calendar_blocks=calendar_blocks,
+        weather_graph_blocks=weather_graph_blocks,
+        block_options=block_options,
+        date_format=date_format,
+        checkbox_style=checkbox_style,
+        show_footer_timestamp=show_footer_timestamp,
+    )
+
+
+async def resolve_morning_template_context(
+    controller: DeskController,
+    design: Optional[ReceiptDesignConfig] = None,
+    now: Optional[datetime] = None,
+    prefer_cached_weather: bool = True,
+) -> TemplateRenderContext:
+    """Resolve the Good Morning receipt template with all dynamic blocks and live data."""
+    now = now or datetime.now()
+    cfg = design or controller.config.receipt
+    tpl = morning_config_to_template(cfg)
+    extra = {
+        "date_long": safe_strftime(now, cfg.date_format),
+        "note": cfg.custom_note,
+    }
+    return await resolve_template_context(
+        controller=controller,
+        template=tpl,
+        raw_args="",
+        sender="Morning Briefing",
+        now=now,
+        prefer_cached_weather=prefer_cached_weather,
+        date_format=cfg.date_format,
+        checkbox_style=cfg.checkbox_style,
+        show_footer_timestamp=False,
+        extra_values=extra,
+    )
+
+
+def build_morning_render_context_sync(
+    design: ReceiptDesignConfig,
+    weather: Optional[WeatherData],
+    events: list[CalendarEvent],
+    tasks: list[TaskItem],
+    now: Optional[datetime] = None,
+) -> TemplateRenderContext:
+    """Synchronous resolver for ReceiptRenderer.render_morning_receipt using supplied snapshot data."""
+    now = now or datetime.now()
+    tpl = morning_config_to_template(design)
+    values: dict[str, str] = {
+        "date": now.strftime("%Y-%m-%d"),
+        "date_long": safe_strftime(now, design.date_format),
+        "weekday": now.strftime("%A"),
+        "time": now.strftime("%H:%M"),
+        "sender": "Morning Briefing",
+        "command": "morning",
+        "location_label": weather.location_name if weather else "Local",
+        "note": design.custom_note,
+    }
+    _populate_weather_placeholders(values, weather)
+
+    weather_blocks: dict[str, Optional[WeatherData]] = {}
+    weather_graph_blocks: dict[str, Optional[WeatherData]] = {}
+    reminders_blocks: dict[str, tuple[str, list[TaskItem]]] = {}
+    calendar_blocks: dict[str, tuple[str, list[CalendarEvent]]] = {}
+    block_options: dict[str, dict[str, str]] = {}
+
+    in_code_block = False
+    for raw_line in tpl.body.splitlines():
+        stripped = raw_line.strip()
+        if stripped.startswith("```"):
+            in_code_block = not in_code_block
+            continue
+        if in_code_block:
+            continue
+        m = _BLOCK_RE.match(stripped)
+        if not m:
+            continue
+        block_name = m.group(1).lower()
+        attrs = _parse_block_attrs(m.group(2), values)
+        block_options[stripped] = attrs
+
+        if block_name == "weather":
+            days = _safe_int(attrs.get("days", "1"), default=1, lo=1, hi=14)
+            weather_blocks[stripped] = slice_weather_days(weather, days) if weather is not None else None
+
+        elif block_name in ("weather_graph", "temp_graph"):
+            weather_graph_blocks[stripped] = weather
+
+        elif block_name in ("reminders", "chores"):
+            scope = attrs.get("day", "today").strip().lower() or "today"
+            reminders_blocks[stripped] = (scope, list(tasks))
+
+        elif block_name == "calendar":
+            scope_day = attrs.get("day", "today").strip().lower() or "today"
+            days = _safe_int(attrs.get("days", "1"), default=1, lo=1, hi=14)
+            start_date = now.date() + timedelta(days=1) if scope_day == "tomorrow" else now.date()
+            end_date = start_date + timedelta(days=days - 1)
+            filtered = [ev for ev in events if start_date <= ev.start.date() <= end_date]
+            label = (
+                "TOMORROW"
+                if (scope_day == "tomorrow" and days == 1)
+                else "TODAY"
+                if days == 1
+                else f"NEXT {days} DAYS"
+            )
+            calendar_blocks[stripped] = (label, filtered)
+
+    return TemplateRenderContext(
+        template=tpl,
+        values=values,
+        weather_blocks=weather_blocks,
+        reminders_blocks=reminders_blocks,
+        calendar_blocks=calendar_blocks,
+        weather_graph_blocks=weather_graph_blocks,
+        block_options=block_options,
+        date_format=design.date_format,
+        checkbox_style=design.checkbox_style,
+        show_footer_timestamp=False,
     )
 
 

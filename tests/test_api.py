@@ -23,10 +23,16 @@ def _make_client(tmp_path: Path) -> TestClient:
 
 def test_web_ui_and_virtual_button_cycle(tmp_path: Path) -> None:
     with _make_client(tmp_path) as client:
-        # Web UI HTML loads
+        # Web UI HTML loads with cache-busted static assets so browsers never serve stale JS
         res = client.get("/")
         assert res.status_code == 200
         assert "Desk Information Display" in res.text
+        assert "/static/app.js?v=" in res.text
+        assert "no-store" in res.headers.get("cache-control", "")
+
+        js_res = client.get("/static/app.js")
+        assert js_res.status_code == 200
+        assert "no-cache" in js_res.headers.get("cache-control", "")
 
         # Initial preview PNG is valid 800x480
         png = client.get("/api/screen/preview.png")
@@ -152,6 +158,64 @@ def test_webhook_auth_and_customization_persistence(tmp_path: Path) -> None:
         receipt_cfg = cfg["receipt"]
         receipt_cfg["header_title"] = "RISE & SHINE"
         receipt_cfg["divider_style"] = "stars"
+        receipt_cfg["body"] = "# MORNING GRAPH\n{{weather_graph}}\n^ Have a great {weekday}!"
         r_receipt = client.patch("/api/config/receipt", json=receipt_cfg)
         assert r_receipt.status_code == 200
         assert r_receipt.json()["header_title"] == "RISE & SHINE"
+        assert "{{weather_graph}}" in r_receipt.json()["body"]
+
+        # Live draft preview endpoint renders unsaved edits with base64 PNG & plain text
+        draft = dict(receipt_cfg)
+        draft["header_title"] = "DRAFT BRIEFING"
+        draft["body"] = "```\n[===]\n```\n{{weather days=1}}\n{{reminders day=today style=circle}}"
+        prev = client.post("/api/receipt/preview", json=draft)
+        assert prev.status_code == 200
+        prev_json = prev.json()
+        assert "DRAFT BRIEFING" in prev_json["plain_text"]
+        assert "Today: 00h:" in prev_json["plain_text"]
+        assert "[===]" in prev_json["plain_text"]
+        assert len(prev_json["image_base64"]) > 200
+
+        # Default template endpoint returns fresh default template body
+        default_tpl = client.get("/api/receipt/default-template")
+        assert default_tpl.status_code == 200
+        assert "{{weather days=1}}" in default_tpl.json()["body"]
+
+        # Print morning receipt also supports printing a draft directly
+        draft_print = client.post("/api/receipt/print/morning", json=draft)
+        assert draft_print.status_code == 200
+        assert draft_print.json()["success"] is True
+
+        # Styled tables work in live draft preview for both Morning Receipt and Bot Templates
+        tbl_draft = dict(receipt_cfg)
+        tbl_draft["body"] = (
+            "{{table border=dotted header=light stripe=light}}\n"
+            "| Col A | Col B |\n"
+            "| :--- | ---: |\n"
+            "| [light bold] Weather | {weather_temp} |\n"
+        )
+        tbl_prev = client.post("/api/receipt/preview", json=tbl_draft)
+        assert tbl_prev.status_code == 200
+        assert "Weather" in tbl_prev.json()["plain_text"]
+
+        # Persist per-chat Telegram print limits and verify usage/reset endpoints
+        full_cfg = client.get("/api/config").json()
+        full_cfg["telegram"]["chat_print_limits"] = [
+            {"chat_id": 555123, "label": "Guest", "max_prints": 3, "period": "day", "enabled": True}
+        ]
+        put_res = client.put("/api/config", json=full_cfg)
+        assert put_res.status_code == 200
+        assert len(put_res.json()["telegram"]["chat_print_limits"]) == 1
+
+        client.app.state.storage.record_telegram_print(555123, "text")
+        usage_res = client.get("/api/telegram/limits/usage")
+        assert usage_res.status_code == 200
+        usage_items = usage_res.json()
+        assert usage_items[0]["chat_id"] == 555123
+        assert usage_items[0]["used"] == 1
+        assert usage_items[0]["remaining"] == 2
+
+        reset_res = client.post("/api/telegram/limits/555123/reset")
+        assert reset_res.status_code == 200
+        assert reset_res.json()["cleared"] == 1
+        assert client.get("/api/telegram/limits/usage").json()[0]["used"] == 0

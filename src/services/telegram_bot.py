@@ -2,16 +2,86 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Optional
 
 from src.models import ScreenView, TelegramConfig
 from src.services.command_templates import format_help_message
 
 if TYPE_CHECKING:
     from src.services.scheduler import DeskController
+    from src.storage import Storage
 
 logger = logging.getLogger(__name__)
+
+
+def compute_limit_window_start(period: str, now: datetime) -> datetime:
+    """Return window start: rolling 60 min (hour), calendar midnight (day), or Monday 00:00 (week)."""
+    if period == "hour":
+        return now - timedelta(hours=1)
+    if period == "week":
+        monday = now - timedelta(days=now.weekday())
+        return monday.replace(hour=0, minute=0, second=0, microsecond=0)
+    return now.replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def check_chat_print_limit(
+    storage: Storage,
+    config: TelegramConfig,
+    chat_id: int,
+    now: Optional[datetime] = None,
+) -> tuple[bool, Optional[str]]:
+    """Check whether a Telegram chat_id is within its configured print quota."""
+    ref = now or datetime.now()
+    matching = [r for r in config.chat_print_limits if r.enabled and r.chat_id == chat_id]
+    for rule in matching:
+        window_start = compute_limit_window_start(rule.period, ref)
+        used = storage.count_telegram_prints_since(chat_id, window_start)
+        if used >= rule.max_prints:
+            if rule.period == "hour":
+                oldest = storage.get_oldest_telegram_print_since(chat_id, window_start)
+                if oldest is not None:
+                    secs_left = max(60, int((oldest + timedelta(hours=1) - ref).total_seconds()))
+                    mins_left = max(1, (secs_left + 59) // 60)
+                    reset_hint = f"Try again in {mins_left} min."
+                else:
+                    reset_hint = "Try again later this hour."
+            elif rule.period == "week":
+                reset_hint = "Resets Monday at 00:00."
+            else:
+                reset_hint = "Resets tomorrow at 00:00."
+            return (
+                False,
+                f"Print limit reached ({used}/{rule.max_prints} per {rule.period}). {reset_hint}",
+            )
+    return True, None
+
+
+def get_chat_limit_usage(
+    storage: Storage,
+    config: TelegramConfig,
+    now: Optional[datetime] = None,
+) -> list[dict]:
+    """Return current usage stats for all configured per-chat print limits."""
+    ref = now or datetime.now()
+    items: list[dict] = []
+    for rule in config.chat_print_limits:
+        window_start = compute_limit_window_start(rule.period, ref)
+        used = storage.count_telegram_prints_since(rule.chat_id, window_start)
+        items.append(
+            {
+                "chat_id": rule.chat_id,
+                "label": rule.label,
+                "max_prints": rule.max_prints,
+                "period": rule.period,
+                "enabled": rule.enabled,
+                "used": used,
+                "remaining": max(0, rule.max_prints - used),
+                "exceeded": rule.enabled and used >= rule.max_prints,
+            }
+        )
+    return items
 
 
 def extract_command_and_args(text: str) -> tuple[str, str]:
@@ -71,6 +141,19 @@ class TelegramBotService:
                 return False
             return True
 
+        async def check_print_quota(update: Update) -> bool:
+            if not update.effective_chat or not update.effective_message:
+                return False
+            allowed, err_msg = check_chat_print_limit(
+                self.controller.storage,
+                self.controller.config.telegram,
+                update.effective_chat.id,
+            )
+            if not allowed:
+                await update.effective_message.reply_text(f"error: {err_msg}")
+                return False
+            return True
+
         async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             if not await check_auth(update):
                 return
@@ -87,6 +170,8 @@ class TelegramBotService:
             if not text:
                 await msg.reply_text("error: Usage: /print <message text>")
                 return
+            if not await check_print_quota(update):
+                return
             await msg.reply_text("generating")
             try:
                 sender = update.effective_user.full_name if update.effective_user else "Telegram"
@@ -97,6 +182,7 @@ class TelegramBotService:
                     source="telegram",
                 )
                 if job.success:
+                    self.controller.storage.record_telegram_print(update.effective_chat.id, command="/print")
                     await msg.reply_text("done")
                 else:
                     await msg.reply_text(f"error: {job.error_message}")
@@ -108,10 +194,13 @@ class TelegramBotService:
                 return
             msg = update.effective_message
             await msg.reply_text("received")
+            if not await check_print_quota(update):
+                return
             await msg.reply_text("generating")
             try:
                 job = await self.controller.print_morning_receipt(source="telegram")
                 if job.success:
+                    self.controller.storage.record_telegram_print(update.effective_chat.id, command="/morning")
                     await msg.reply_text("done")
                 else:
                     await msg.reply_text(f"error: {job.error_message}")
@@ -212,6 +301,9 @@ class TelegramBotService:
                 )
                 return
 
+            if not await check_print_quota(update):
+                return
+
             await msg.reply_text("generating")
             try:
                 sender = update.effective_user.full_name if update.effective_user else "Telegram"
@@ -222,6 +314,7 @@ class TelegramBotService:
                     source="telegram",
                 )
                 if job.success:
+                    self.controller.storage.record_telegram_print(update.effective_chat.id, command=f"/{cmd_name}")
                     await msg.reply_text("done")
                 else:
                     await msg.reply_text(f"error: {job.error_message}")
@@ -237,6 +330,8 @@ class TelegramBotService:
             if not text:
                 return
             await msg.reply_text("received")
+            if not await check_print_quota(update):
+                return
             await msg.reply_text("generating")
             try:
                 sender = update.effective_user.full_name if update.effective_user else "Telegram"
@@ -247,6 +342,7 @@ class TelegramBotService:
                     source="telegram",
                 )
                 if job.success:
+                    self.controller.storage.record_telegram_print(update.effective_chat.id, command="text")
                     await msg.reply_text("done")
                 else:
                     await msg.reply_text(f"error: {job.error_message}")
@@ -266,6 +362,8 @@ class TelegramBotService:
                 return
 
             await msg.reply_text("received")
+            if not await check_print_quota(update):
+                return
             await msg.reply_text("generating")
             try:
                 raw_bytes = bytes(await file_obj.download_as_bytearray())
@@ -281,6 +379,7 @@ class TelegramBotService:
                     source="telegram",
                 )
                 if job.success:
+                    self.controller.storage.record_telegram_print(update.effective_chat.id, command="photo")
                     await msg.reply_text("done")
                 else:
                     await msg.reply_text(f"error: {job.error_message}")

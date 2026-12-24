@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Desk Information Display</title>
-  <link rel="stylesheet" href="/static/style.css" />
+  <link rel="stylesheet" href="/static/style.css?v={{ asset_version }}" />
 </head>
 <body>
   <header class="topbar">
@@ -195,8 +195,11 @@
       <div class="designer-layout">
         <form id="form-receipt-design" class="card form-stack">
           <div class="card-header">
-            <h2>Morning Receipt Design</h2>
-            <button type="submit" class="btn btn-primary">Save &amp; Preview</button>
+            <h2>Good Morning Receipt Template</h2>
+            <div class="btn-row">
+              <button type="button" class="btn btn-sm" id="btn-receipt-reset-default">Reset Default</button>
+              <button type="submit" class="btn btn-primary">Save Template</button>
+            </div>
           </div>
 
           <div class="form-grid-2">
@@ -204,14 +207,19 @@
             <label>Morning Print Time (24h)
               <input type="time" name="morning_print_time" />
             </label>
-            <label>Header Title
-              <input type="text" name="header_title" />
-            </label>
-            <label>Header Subtitle
-              <input type="text" name="header_subtitle" />
-            </label>
+            <label class="inline-check"><input type="checkbox" name="show_date" /> Print Date in Header</label>
             <label>Date Format (strftime)
-              <input type="text" name="date_format" />
+              <input type="text" name="date_format" placeholder="%A, %d %B %Y" />
+            </label>
+          </div>
+
+          <hr />
+          <div class="form-grid-2">
+            <label>Header Title (supports {vars})
+              <input type="text" name="header_title" placeholder="e.g. GOOD MORNING" />
+            </label>
+            <label>Header Subtitle (supports {vars})
+              <input type="text" name="header_subtitle" placeholder="e.g. Daily Briefing or {location_label}" />
             </label>
             <label>Divider Style
               <select name="divider_style">
@@ -220,43 +228,61 @@
                 <option value="solid">Solid Line (____)</option>
                 <option value="dotted">Dotted (. . . .)</option>
                 <option value="stars">Stars (* * * *)</option>
+                <option value="none">None</option>
               </select>
             </label>
-            <label>Checkbox Style
+            <label>Checkbox Style (for Reminders)
               <select name="checkbox_style">
                 <option value="box">Square Box [ ]</option>
                 <option value="circle">Circle ( )</option>
                 <option value="brackets">Monospace [ ]</option>
               </select>
             </label>
-            <label>Font Scale (<span id="val-receipt-scale">1.0</span>x)
+            <label>Font Scale (<span id="val-receipt-scale">1.00</span>x)
               <input type="range" name="font_scale" min="0.75" max="1.4" step="0.05" />
+            </label>
+            <label>Footer Text (optional, supports {vars})
+              <input type="text" name="footer_text" placeholder="Optional bottom text" />
             </label>
           </div>
 
-          <label class="inline-check"><input type="checkbox" name="show_date" /> Print Date in Header</label>
-
           <hr />
-          <h3>Receipt Sections &amp; Order</h3>
-          <p class="muted">Toggle sections on/off and reorder them from top to bottom:</p>
-          <div id="receipt-sections-order" class="order-list"></div>
-
-          <label>Custom Note / Quote
-            <textarea name="custom_note" rows="2"></textarea>
-          </label>
-          <label>Footer Text
-            <input type="text" name="footer_text" />
-          </label>
+          <div class="card-header" style="margin-bottom: 4px;">
+            <h3>Receipt Template Body</h3>
+            {% raw %}
+            <div class="btn-row">
+              <button type="button" class="btn btn-sm" data-insert-target="receipt-body" data-insert-snippet="{{weather days=1}}">+ Weather</button>
+              <button type="button" class="btn btn-sm" data-insert-target="receipt-body" data-insert-snippet="{{weather_graph}}">+ Weather Graph</button>
+              <button type="button" class="btn btn-sm" data-insert-target="receipt-body" data-insert-snippet="{{calendar days=1 day=today heading=false}}">+ Calendar</button>
+              <button type="button" class="btn btn-sm" data-insert-target="receipt-body" data-insert-snippet="{{reminders day=today}}">+ Reminders</button>
+              <button type="button" class="btn btn-sm" data-open-table-builder="receipt-body">+ Table</button>
+              <button type="button" class="btn btn-sm" data-insert-target="receipt-body" data-insert-snippet="{{maze shape=round difficulty=medium}}">+ Maze</button>
+              <button type="button" class="btn btn-sm" data-insert-target="receipt-body" data-insert-snippet="```&#10;  ASCII ART HERE&#10;```">+ ASCII</button>
+              <button type="button" class="btn btn-sm" data-insert-target="receipt-body" data-insert-snippet="# SECTION">+ Heading</button>
+              <button type="button" class="btn btn-sm" data-insert-target="receipt-body" data-insert-snippet="^ Centered text">+ Centered</button>
+              <button type="button" class="btn btn-sm" data-insert-target="receipt-body" data-insert-snippet="---">+ Divider</button>
+            </div>
+            {% endraw %}
+          </div>
+          <textarea name="body" id="receipt-body" rows="13" class="mono-textarea" placeholder="Write your Good Morning receipt template..."></textarea>
         </form>
 
-        <div class="card sticky-preview">
+        <div class="card sticky-preview form-stack">
           <div class="card-header">
             <h2>Live 80mm Receipt Preview</h2>
-            <button class="btn btn-primary btn-sm" id="btn-designer-print-morning">Test Print</button>
+            <div class="btn-row">
+              <button type="button" class="btn btn-sm" id="btn-receipt-render-preview">Render Preview</button>
+              <button type="button" class="btn btn-primary btn-sm" id="btn-designer-print-morning">Test Print</button>
+            </div>
           </div>
           <div class="receipt-stage">
             <img id="designer-receipt-img" src="/api/receipt/preview.png" alt="Receipt Designer Preview" />
           </div>
+
+          <details class="syntax-guide" open>
+            <summary>Template Syntax &amp; Visual Preview Guide <span class="muted">(click any row to insert)</span></summary>
+            <div id="receipt-syntax-guide" class="syntax-guide-wrap"></div>
+          </details>
         </div>
       </div>
     </section>
@@ -267,7 +293,10 @@
         <div class="card form-stack">
           <div class="card-header">
             <h2>Telegram CLI Command Templates</h2>
-            <button type="button" class="btn btn-primary btn-sm" id="btn-new-template">+ New Template</button>
+            <div class="btn-row">
+              <button type="button" class="btn btn-sm" id="btn-jump-morning-template">Edit /morning ↗</button>
+              <button type="button" class="btn btn-primary btn-sm" id="btn-new-template">+ New Template</button>
+            </div>
           </div>
 
           <div id="template-list" class="template-chip-bar"></div>
@@ -336,21 +365,20 @@
               <h3>Receipt Template Body</h3>
               {% raw %}
               <div class="btn-row">
-                <button type="button" class="btn btn-sm" data-insert-snippet="{{weather days={days} location={location}}}">+ Weather</button>
-                <button type="button" class="btn btn-sm" data-insert-snippet="{{reminders day={day}}}">+ Reminders</button>
-                <button type="button" class="btn btn-sm" data-insert-snippet="{{calendar days={days} day={day}}}">+ Calendar</button>
-                <button type="button" class="btn btn-sm" data-insert-snippet="```&#10;  ASCII ART HERE&#10;```">+ ASCII</button>
-                <button type="button" class="btn btn-sm" data-insert-snippet="# SECTION">+ Heading</button>
-                <button type="button" class="btn btn-sm" data-insert-snippet="---">+ Divider</button>
+                <button type="button" class="btn btn-sm" data-insert-target="tpl-body" data-insert-snippet="{{weather days={days} location={location}}}">+ Weather</button>
+                <button type="button" class="btn btn-sm" data-insert-target="tpl-body" data-insert-snippet="{{weather_graph location={location}}}">+ Weather Graph</button>
+                <button type="button" class="btn btn-sm" data-insert-target="tpl-body" data-insert-snippet="{{reminders day={day}}}">+ Reminders</button>
+                <button type="button" class="btn btn-sm" data-insert-target="tpl-body" data-insert-snippet="{{calendar days={days} day={day}}}">+ Calendar</button>
+                <button type="button" class="btn btn-sm" data-open-table-builder="tpl-body">+ Table</button>
+                <button type="button" class="btn btn-sm" data-insert-target="tpl-body" data-insert-snippet="{{maze shape={shape} difficulty={difficulty}}}">+ Maze</button>
+                <button type="button" class="btn btn-sm" data-insert-target="tpl-body" data-insert-snippet="```&#10;  ASCII ART HERE&#10;```">+ ASCII</button>
+                <button type="button" class="btn btn-sm" data-insert-target="tpl-body" data-insert-snippet="# SECTION">+ Heading</button>
+                <button type="button" class="btn btn-sm" data-insert-target="tpl-body" data-insert-snippet="^ Centered text">+ Centered</button>
+                <button type="button" class="btn btn-sm" data-insert-target="tpl-body" data-insert-snippet="---">+ Divider</button>
               </div>
               {% endraw %}
             </div>
-            <p class="muted" style="margin: 0;">
-              Syntax: <code># Bar Heading</code>, <code>## Big Centered</code>, <code>^ Centered</code>, <code>**Bold**</code>,
-              <code>---</code> divider, <code>```...```</code> exact-spacing monospace ASCII art, <code>{var}</code> placeholders
-              (built-ins: <code>{args}</code>, <code>{sender}</code>, <code>{date}</code>, <code>{time}</code>).
-            </p>
-            <textarea name="body" id="tpl-body" rows="9" class="mono-textarea" placeholder="Write your receipt template or ASCII art..."></textarea>
+            <textarea name="body" id="tpl-body" rows="10" class="mono-textarea" placeholder="Write your receipt template or ASCII art..."></textarea>
 
             <div class="btn-row">
               <button type="submit" class="btn btn-primary">Save Template</button>
@@ -380,6 +408,11 @@
           <div class="receipt-stage">
             <img id="tpl-preview-img" alt="Template Receipt Preview" />
           </div>
+
+          <details class="syntax-guide" open>
+            <summary>Template Syntax &amp; Visual Preview Guide <span class="muted">(click any row to insert)</span></summary>
+            <div id="tpl-syntax-guide" class="syntax-guide-wrap"></div>
+          </details>
 
           <details class="help-preview">
             <summary>Preview Telegram <code>/help</code> Output</summary>
@@ -546,6 +579,19 @@
                 <input type="number" name="default_contrast" min="0.5" max="2.5" step="0.05" />
               </label>
             </div>
+
+            <hr />
+            <div class="card-header" style="margin-bottom: 4px;">
+              <h3>Per-Chat Print Limits</h3>
+              <button type="button" class="btn btn-sm" id="btn-add-tg-limit">+ Add Limit</button>
+            </div>
+            <p class="muted" style="margin: 0;">
+              Restrict specific Chat IDs to a maximum number of printed messages per hour, day, or week.
+              Unlisted chats remain unlimited.
+            </p>
+            <datalist id="tg-allowed-chats-datalist"></datalist>
+            <div id="tg-limits-list" class="form-stack"></div>
+
             <button type="submit" class="btn btn-primary">Save Telegram Settings</button>
           </form>
 
@@ -783,6 +829,109 @@
     </div>
   </div>
 
-  <script src="/static/app.js"></script>
+  <!-- Modal for building styled receipt tables -->
+  <div id="modal-table-builder" class="modal hidden">
+    <div class="modal-backdrop"></div>
+    <div class="modal-content modal-wide form-stack">
+      <div class="card-header" style="margin-bottom: 4px;">
+        <h3>Table Builder</h3>
+        <button type="button" class="btn btn-sm" id="tb-close">Close</button>
+      </div>
+
+      <div class="btn-row">
+        <span class="muted">Presets:</span>
+        <button type="button" class="btn btn-sm" data-tb-preset="tictactoe">Tic-Tac-Toe (3×3)</button>
+        <button type="button" class="btn btn-sm" data-tb-preset="weather">Weather Card</button>
+        <button type="button" class="btn btn-sm" data-tb-preset="striped">Dotted + Light Stripes</button>
+        <button type="button" class="btn btn-sm" data-tb-preset="highlight">Key/Value w/ Light Field</button>
+        <button type="button" class="btn btn-sm" data-tb-preset="borderless">Borderless Columns</button>
+      </div>
+
+      <div class="form-grid-2">
+        <label>Border Style
+          <select id="tb-border">
+            <option value="solid">Solid Line</option>
+            <option value="dotted">Dotted (. . . .)</option>
+            <option value="dashed">Dashed (- - - -)</option>
+            <option value="double">Double Frame (====)</option>
+            <option value="rounded">Rounded Card</option>
+            <option value="horizontal">Horizontal Rules Only</option>
+            <option value="none">None (Borderless)</option>
+          </select>
+        </label>
+        <label>Grid Lines
+          <select id="tb-grid">
+            <option value="all">Full Grid (Outer + Rows + Cols)</option>
+            <option value="inner">Inner Grid Only (Tic-Tac-Toe #)</option>
+            <option value="rows">Rows Only</option>
+            <option value="outer">Outer Frame Only</option>
+            <option value="cols">Columns + Outer</option>
+            <option value="none">None</option>
+          </select>
+        </label>
+        <label>Header Background
+          <select id="tb-header">
+            <option value="light">Light Grey (Stipple)</option>
+            <option value="black">Black (White Bold Text)</option>
+            <option value="medium">Medium Grey</option>
+            <option value="hatch">Diagonal Hatched</option>
+            <option value="white">White (Bold Only)</option>
+            <option value="none">No Header Row</option>
+          </select>
+        </label>
+        <label>Alternating Row Stripe
+          <select id="tb-stripe">
+            <option value="none">None</option>
+            <option value="light">Light Grey Alternating</option>
+            <option value="medium">Medium Grey Alternating</option>
+            <option value="hatch">Diagonal Hatched</option>
+          </select>
+        </label>
+        <label>Default Cell Background
+          <select id="tb-fill">
+            <option value="white">White</option>
+            <option value="light">Light Grey (Stipple)</option>
+            <option value="medium">Medium Grey</option>
+            <option value="hatch">Diagonal Hatched</option>
+          </select>
+        </label>
+        <label>Text Size
+          <select id="tb-size">
+            <option value="normal">Normal</option>
+            <option value="small">Compact (Small)</option>
+            <option value="large">Large</option>
+          </select>
+        </label>
+        <label>Columns (2–6)
+          <input type="number" id="tb-cols" min="2" max="6" value="3" />
+        </label>
+        <label>Data Rows (1–8)
+          <input type="number" id="tb-rows" min="1" max="8" value="3" />
+        </label>
+      </div>
+
+      <div class="checkbox-row">
+        <label class="inline-check"><input type="checkbox" id="tb-square" /> Square Cells (for Games like Tic-Tac-Toe)</label>
+        <label class="inline-check"><input type="checkbox" id="tb-empty" /> Empty Fields (Blank Playable Cells)</label>
+      </div>
+
+      <label>Generated Table Snippet (editable before inserting)
+        <textarea id="tb-snippet" rows="7" class="mono-textarea"></textarea>
+      </label>
+
+      <p class="muted" style="margin: 0;">
+        Per-cell tags: prefix any cell with <code>[light]</code>, <code>[medium]</code>, <code>[hatch]</code>,
+        <code>[black]</code>, <code>[white]</code>, <code>[bold]</code>, <code>[left]</code>, <code>[center]</code>, or <code>[right]</code>
+        (e.g. <code>| [light bold] Total | [right] 42.00 |</code>).
+      </p>
+
+      <div class="btn-row" style="justify-content: flex-end;">
+        <button type="button" class="btn" id="tb-cancel">Cancel</button>
+        <button type="button" class="btn btn-primary" id="tb-insert">Insert Table</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js?v={{ asset_version }}"></script>
 </body>
 </html>

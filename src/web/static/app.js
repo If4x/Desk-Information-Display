@@ -1,14 +1,6 @@
 (() => {
   let currentConfig = null;
   let designerPreviewView = "weather";
-  let receiptSectionOrder = ["weather", "calendar", "chores", "notes"];
-
-  const SECTION_META = {
-    weather: { label: "Weather Summary", flag: "show_weather" },
-    calendar: { label: "Today's Calendar Events", flag: "show_calendar" },
-    chores: { label: "Today's Chores & Tasks", flag: "show_chores" },
-    notes: { label: "Custom Note / Quote", flag: "show_notes" },
-  };
 
   function showToast(msg, duration = 2600) {
     const el = document.getElementById("toast");
@@ -49,13 +41,21 @@
   }
 
   // -------------------- Tabs --------------------
-  document.querySelectorAll(".tab").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      document.querySelectorAll(".tab").forEach((b) => b.classList.remove("active"));
-      document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
-      btn.classList.add("active");
-      document.getElementById(`tab-${btn.dataset.tab}`).classList.add("active");
+  function activateTab(tabName) {
+    document.querySelectorAll(".tab").forEach((b) => {
+      b.classList.toggle("active", b.dataset.tab === tabName);
     });
+    document.querySelectorAll(".tab-panel").forEach((p) => {
+      p.classList.toggle("active", p.id === `tab-${tabName}`);
+    });
+  }
+
+  document.querySelectorAll(".tab").forEach((btn) => {
+    btn.addEventListener("click", () => activateTab(btn.dataset.tab));
+  });
+
+  document.getElementById("btn-jump-morning-template").addEventListener("click", () => {
+    activateTab("receipt-designer");
   });
 
   // -------------------- Simulator Controls --------------------
@@ -95,10 +95,17 @@
     }
   });
 
-  async function triggerMorningPrint() {
+  async function triggerMorningPrint(draftDesign = null) {
     try {
       showToast("Generating & printing morning receipt...");
-      const job = await api("/api/receipt/print/morning", { method: "POST" });
+      const opts = draftDesign
+        ? {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(draftDesign),
+          }
+        : { method: "POST" };
+      const job = await api("/api/receipt/print/morning", opts);
       showToast(job.success ? "Morning receipt printed!" : `Print error: ${job.error_message}`);
       loadHistory();
       loadStatus();
@@ -107,8 +114,10 @@
     }
   }
 
-  document.getElementById("btn-print-morning").addEventListener("click", triggerMorningPrint);
-  document.getElementById("btn-designer-print-morning").addEventListener("click", triggerMorningPrint);
+  document.getElementById("btn-print-morning").addEventListener("click", () => triggerMorningPrint(null));
+  document.getElementById("btn-designer-print-morning").addEventListener("click", () => {
+    triggerMorningPrint(readReceiptForm());
+  });
   document.getElementById("btn-reload-history").addEventListener("click", loadHistory);
 
   async function loadHistory() {
@@ -254,78 +263,91 @@
     }
   });
 
-  // -------------------- Receipt Designer --------------------
+  // -------------------- Receipt Designer (Good Morning Template Studio) --------------------
   const receiptForm = document.getElementById("form-receipt-design");
+  let receiptPreviewTimer = null;
+
   receiptForm.elements.font_scale.addEventListener("input", (e) => {
     document.getElementById("val-receipt-scale").textContent = Number(e.target.value).toFixed(2);
   });
 
-  function renderReceiptSectionList(receiptCfg) {
-    receiptSectionOrder = [...(receiptCfg.section_order || ["weather", "calendar", "chores", "notes"])];
-    const container = document.getElementById("receipt-sections-order");
-    container.innerHTML = receiptSectionOrder
-      .map((key, idx) => {
-        const meta = SECTION_META[key];
-        const checked = receiptCfg[meta.flag] ? "checked" : "";
-        return `
-          <div class="order-item" data-sec="${key}">
-            <label class="inline-check">
-              <input type="checkbox" data-flag="${meta.flag}" ${checked} />
-              ${meta.label}
-            </label>
-            <div class="btn-row">
-              <button type="button" class="btn btn-sm" data-move="-1" ${idx === 0 ? "disabled" : ""}>↑</button>
-              <button type="button" class="btn btn-sm" data-move="1" ${idx === receiptSectionOrder.length - 1 ? "disabled" : ""}>↓</button>
-            </div>
-          </div>`;
-      })
-      .join("");
-
-    container.querySelectorAll("[data-move]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const item = btn.closest(".order-item");
-        const key = item.dataset.sec;
-        const delta = Number(btn.dataset.move);
-        const i = receiptSectionOrder.indexOf(key);
-        const j = i + delta;
-        if (j < 0 || j >= receiptSectionOrder.length) return;
-        // Preserve current checkbox states before re-rendering
-        const snap = { ...currentConfig.receipt, section_order: receiptSectionOrder };
-        container.querySelectorAll("input[data-flag]").forEach((cb) => {
-          snap[cb.dataset.flag] = cb.checked;
-        });
-        [receiptSectionOrder[i], receiptSectionOrder[j]] = [receiptSectionOrder[j], receiptSectionOrder[i]];
-        snap.section_order = receiptSectionOrder;
-        renderReceiptSectionList(snap);
-      });
-    });
-  }
-
-  receiptForm.addEventListener("submit", async (e) => {
-    e.preventDefault();
+  function readReceiptForm() {
     const f = receiptForm.elements;
-    const flags = {};
-    document.querySelectorAll("#receipt-sections-order input[data-flag]").forEach((cb) => {
-      flags[cb.dataset.flag] = cb.checked;
-    });
-    const payload = {
+    const base = currentConfig?.receipt || {};
+    return {
+      ...base,
       morning_print_enabled: f.morning_print_enabled.checked,
       morning_print_time: f.morning_print_time.value || "07:00",
       header_title: f.header_title.value,
       header_subtitle: f.header_subtitle.value,
       show_date: f.show_date.checked,
-      date_format: f.date_format.value,
+      date_format: f.date_format.value || "%A, %d %B %Y",
       divider_style: f.divider_style.value,
-      font_scale: Number(f.font_scale.value),
+      font_scale: Number(f.font_scale.value) || 1.0,
       checkbox_style: f.checkbox_style.value,
-      section_order: receiptSectionOrder,
-      show_weather: Boolean(flags.show_weather),
-      show_calendar: Boolean(flags.show_calendar),
-      show_chores: Boolean(flags.show_chores),
-      show_notes: Boolean(flags.show_notes),
-      custom_note: f.custom_note.value,
       footer_text: f.footer_text.value,
+      body: f.body.value,
     };
+  }
+
+  function populateReceiptForm(rc) {
+    const rf = receiptForm.elements;
+    rf.morning_print_enabled.checked = rc.morning_print_enabled;
+    rf.morning_print_time.value = rc.morning_print_time;
+    rf.header_title.value = rc.header_title ?? "";
+    rf.header_subtitle.value = rc.header_subtitle ?? "";
+    rf.show_date.checked = Boolean(rc.show_date);
+    rf.date_format.value = rc.date_format ?? "%A, %d %B %Y";
+    rf.divider_style.value = rc.divider_style || "dashed";
+    rf.checkbox_style.value = rc.checkbox_style || "box";
+    rf.font_scale.value = rc.font_scale || 1.0;
+    document.getElementById("val-receipt-scale").textContent = Number(rc.font_scale || 1.0).toFixed(2);
+    rf.footer_text.value = rc.footer_text ?? "";
+    rf.body.value = rc.body ?? "";
+  }
+
+  async function renderReceiptPreviewNow() {
+    const draft = readReceiptForm();
+    try {
+      const res = await api("/api/receipt/preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(draft),
+      });
+      document.getElementById("designer-receipt-img").src = `data:image/png;base64,${res.image_base64}`;
+    } catch (e) {
+      showToast(`Preview error: ${e.message}`);
+    }
+  }
+
+  function scheduleReceiptPreview() {
+    clearTimeout(receiptPreviewTimer);
+    receiptPreviewTimer = setTimeout(renderReceiptPreviewNow, 380);
+  }
+
+  receiptForm.addEventListener("input", scheduleReceiptPreview);
+  receiptForm.addEventListener("change", scheduleReceiptPreview);
+  document.getElementById("btn-receipt-render-preview").addEventListener("click", renderReceiptPreviewNow);
+
+  document.getElementById("btn-receipt-reset-default").addEventListener("click", async () => {
+    try {
+      const defaults = await api("/api/receipt/default-template");
+      const rf = receiptForm.elements;
+      populateReceiptForm({
+        ...defaults,
+        morning_print_enabled: rf.morning_print_enabled.checked,
+        morning_print_time: rf.morning_print_time.value || defaults.morning_print_time,
+      });
+      await renderReceiptPreviewNow();
+      showToast("Default Good Morning template loaded. Click Save Template to persist.");
+    } catch (err) {
+      showToast(`Reset failed: ${err.message}`);
+    }
+  });
+
+  receiptForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const payload = readReceiptForm();
     try {
       await api("/api/config/receipt", {
         method: "PATCH",
@@ -335,7 +357,7 @@
       await loadConfig();
       refreshPreviews();
       loadStatus();
-      showToast("Receipt design saved!");
+      showToast("Good Morning template saved!");
     } catch (err) {
       showToast(`Save failed: ${err.message}`);
     }
@@ -436,6 +458,7 @@
       calendar: "3",
       message: '--title "QUICK NOTE" Hello from Telegram!',
       ascii: "Coffee Time!",
+      maze: "round medium",
     };
     document.getElementById("tpl-test-args").value = sampleArgsMap[tpl.command] ?? "";
     renderTemplateChips();
@@ -532,17 +555,340 @@
     tplForm.elements.command.focus();
   });
 
+  function insertSnippetIntoTextarea(targetId, snippet) {
+    const ta = document.getElementById(targetId);
+    if (!ta) return;
+    const start = ta.selectionStart ?? ta.value.length;
+    const end = ta.selectionEnd ?? ta.value.length;
+    const prefix = start > 0 && ta.value[start - 1] !== "\n" ? "\n" : "";
+    const suffix = snippet.endsWith("\n") ? "" : "\n";
+    ta.value = ta.value.slice(0, start) + prefix + snippet + suffix + ta.value.slice(end);
+    ta.focus();
+    if (targetId === "receipt-body") {
+      scheduleReceiptPreview();
+    } else {
+      scheduleTemplatePreview();
+    }
+  }
+
   document.querySelectorAll("[data-insert-snippet]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const ta = document.getElementById("tpl-body");
-      const snippet = btn.dataset.insertSnippet;
-      const start = ta.selectionStart ?? ta.value.length;
-      const end = ta.selectionEnd ?? ta.value.length;
-      const prefix = start > 0 && ta.value[start - 1] !== "\n" ? "\n" : "";
-      ta.value = ta.value.slice(0, start) + prefix + snippet + "\n" + ta.value.slice(end);
-      ta.focus();
-      scheduleTemplatePreview();
+      insertSnippetIntoTextarea(btn.dataset.insertTarget || "tpl-body", btn.dataset.insertSnippet);
     });
+  });
+
+  // -------------------- Interactive Table Builder Modal --------------------
+  let tableBuilderTargetId = "receipt-body";
+  const tbModal = document.getElementById("modal-table-builder");
+  const tbBorder = document.getElementById("tb-border");
+  const tbGrid = document.getElementById("tb-grid");
+  const tbHeader = document.getElementById("tb-header");
+  const tbStripe = document.getElementById("tb-stripe");
+  const tbFill = document.getElementById("tb-fill");
+  const tbSize = document.getElementById("tb-size");
+  const tbCols = document.getElementById("tb-cols");
+  const tbRows = document.getElementById("tb-rows");
+  const tbSquare = document.getElementById("tb-square");
+  const tbEmpty = document.getElementById("tb-empty");
+  const tbSnippet = document.getElementById("tb-snippet");
+
+  function buildTableSnippetFromControls() {
+    const border = tbBorder.value;
+    const grid = tbGrid.value;
+    const header = tbHeader.value;
+    const stripe = tbStripe.value;
+    const fill = tbFill.value;
+    const size = tbSize.value;
+    const cols = Math.max(2, Math.min(6, Number(tbCols.value) || 3));
+    const rows = Math.max(1, Math.min(8, Number(tbRows.value) || 3));
+    const isSquare = tbSquare.checked;
+    const isEmpty = tbEmpty.checked;
+
+    const attrs = [`border=${border}`];
+    if (border !== "none" && border !== "horizontal" && grid !== "all") {
+      attrs.push(`grid=${grid}`);
+    } else if (border === "horizontal" && grid !== "rows") {
+      attrs.push(`grid=${grid}`);
+    }
+    attrs.push(`header=${header}`);
+    if (stripe !== "none") attrs.push(`stripe=${stripe}`);
+    if (fill !== "white") attrs.push(`fill=${fill}`);
+    if (size !== "normal") attrs.push(`size=${size}`);
+    if (isSquare) attrs.push("square=true");
+
+    const lines = [`{{table ${attrs.join(" ")}}}`];
+    if (header !== "none") {
+      const hdrCells = Array.from({ length: cols }, (_, i) => `Column ${i + 1}`);
+      const sepCells = Array.from({ length: cols }, (_, i) => (i === cols - 1 ? "---:" : ":---"));
+      lines.push(`| ${hdrCells.join(" | ")} |`);
+      lines.push(`| ${sepCells.join(" | ")} |`);
+    }
+    for (let r = 1; r <= rows; r += 1) {
+      const cells = Array.from({ length: cols }, (_, c) => (isEmpty ? " " : `Cell ${r}.${c + 1}`));
+      lines.push(`| ${cells.join(" | ")} |`);
+    }
+    tbSnippet.value = lines.join("\n");
+  }
+
+  const TABLE_PRESETS = {
+    tictactoe: () => {
+      tbBorder.value = "solid";
+      tbGrid.value = "inner";
+      tbHeader.value = "none";
+      tbStripe.value = "none";
+      tbFill.value = "white";
+      tbSize.value = "normal";
+      tbCols.value = "3";
+      tbRows.value = "3";
+      tbSquare.checked = true;
+      tbEmpty.checked = true;
+      tbSnippet.value = [
+        "{{table border=solid grid=inner square=true width=360 header=none}}",
+        "|   |   |   |",
+        "|   |   |   |",
+        "|   |   |   |",
+      ].join("\n");
+    },
+    weather: () => {
+      tbBorder.value = "rounded";
+      tbGrid.value = "rows";
+      tbHeader.value = "black";
+      tbStripe.value = "light";
+      tbFill.value = "white";
+      tbSize.value = "normal";
+      tbCols.value = "2";
+      tbRows.value = "3";
+      tbSquare.checked = false;
+      tbEmpty.checked = false;
+      tbSnippet.value = [
+        "{{table border=rounded grid=rows header=black stripe=light}}",
+        "| Weather | Today |",
+        "| :--- | ---: |",
+        "| Condition | {weather_temp} {weather_condition} |",
+        "| Min / Max | {weather_min} - {weather_max} |",
+        "| Wind / Rain | {weather_wind} · {weather_rain} |",
+      ].join("\n");
+    },
+    striped: () => {
+      tbBorder.value = "dotted";
+      tbGrid.value = "all";
+      tbHeader.value = "light";
+      tbStripe.value = "light";
+      tbFill.value = "white";
+      tbSize.value = "normal";
+      tbCols.value = "3";
+      tbRows.value = "3";
+      tbSquare.checked = false;
+      tbEmpty.checked = false;
+      tbSnippet.value = [
+        "{{table border=dotted header=light stripe=light}}",
+        "| Time | Activity | Status |",
+        "| :--- | :--- | :---: |",
+        "| 08:00 | Morning Coffee | [ ] |",
+        "| 09:00 | Deep Work | [ ] |",
+        "| 13:00 | Lunch Walk | [ ] |",
+      ].join("\n");
+    },
+    highlight: () => {
+      tbBorder.value = "solid";
+      tbGrid.value = "all";
+      tbHeader.value = "none";
+      tbStripe.value = "none";
+      tbFill.value = "white";
+      tbSize.value = "normal";
+      tbCols.value = "2";
+      tbRows.value = "3";
+      tbSquare.checked = false;
+      tbEmpty.checked = false;
+      tbSnippet.value = [
+        "{{table border=solid header=none}}",
+        "| [light bold] Date | {date_long} |",
+        "| [light bold] Weather | {weather_temp} ({weather_condition}) |",
+        "| [black center] FOCUS | Ship great work today |",
+      ].join("\n");
+    },
+    borderless: () => {
+      tbBorder.value = "none";
+      tbGrid.value = "none";
+      tbHeader.value = "light";
+      tbStripe.value = "none";
+      tbFill.value = "white";
+      tbSize.value = "normal";
+      tbCols.value = "2";
+      tbRows.value = "3";
+      tbSquare.checked = false;
+      tbEmpty.checked = false;
+      tbSnippet.value = [
+        "{{table border=none header=light}}",
+        "| Metric | Value |",
+        "| :--- | ---: |",
+        "| Temperature | {weather_temp} |",
+        "| Feels Like | {weather_feels_like} |",
+        "| Humidity | [light bold] {weather_humidity} |",
+      ].join("\n");
+    },
+  };
+
+  [tbBorder, tbGrid, tbHeader, tbStripe, tbFill, tbSize, tbCols, tbRows, tbSquare, tbEmpty].forEach((el) => {
+    el.addEventListener("change", () => {
+      if (el === tbBorder) {
+        if (tbBorder.value === "none") tbGrid.value = "none";
+        else if (tbBorder.value === "horizontal") tbGrid.value = "rows";
+        else if (tbGrid.value === "none") tbGrid.value = "all";
+      }
+      buildTableSnippetFromControls();
+    });
+  });
+
+  // -------------------- Visual Syntax Reference Guide (Under Previews) --------------------
+  const SYNTAX_GUIDE_ITEMS = [
+    {
+      code: "# SECTION TITLE",
+      note: "Full-width black heading bar",
+      insert: "# SECTION TITLE",
+      preview: '<div class="mp-paper"><div class="mp-bar">SECTION TITLE</div></div>',
+    },
+    {
+      code: "## Big Centered",
+      note: "Large bold centered heading",
+      insert: "## Big Centered",
+      preview: '<div class="mp-paper"><div class="mp-big">Big Centered</div></div>',
+    },
+    {
+      code: "^ Centered line\n**Bold line**",
+      note: "Centered text & bold text",
+      insert: "^ Centered line",
+      preview: '<div class="mp-paper"><div class="mp-center">Centered line</div><div class="mp-bold">Bold line</div></div>',
+    },
+    {
+      code: "---   (or === / ***)",
+      note: "Dashed, double, or star divider",
+      insert: "---",
+      preview: '<div class="mp-paper"><div class="mp-div-dashed"></div><div class="mp-div-double"></div><div class="mp-div-stars">* * * * * *</div></div>',
+    },
+    {
+      code: "```\n /\\_/\\\n( o.o )\n```",
+      note: "Exact-spacing monospace ASCII art",
+      insert: "```\n /\\_/\\\n( o.o )\n```",
+      preview: '<div class="mp-paper"><div class="mp-ascii"> /\\_/\\\n( o.o )</div></div>',
+    },
+    {
+      code: "{{table border=solid header=light}}\n| Col A | Col B |\n| :--- | ---: |\n| Coffee | 3.50 |",
+      note: "Borders: solid, dotted, dashed, double, rounded, horizontal, none",
+      insert: "{{table border=solid header=light}}\n| Col A | Col B |\n| :--- | ---: |\n| Coffee | 3.50 |",
+      preview: '<div class="mp-paper"><table class="mp-tbl mp-tbl-solid"><tr><td class="mp-stipple-light mp-bold"><span class="mp-halo">Col A</span></td><td class="mp-stipple-light mp-bold" style="text-align:right"><span class="mp-halo">Col B</span></td></tr><tr><td>Coffee</td><td style="text-align:right">3.50</td></tr></table></div>',
+    },
+    {
+      code: "{{table border=dotted stripe=light}}\n| [light] Light | [medium] Med |\n| [hatch] Hatch | [black] Dark |",
+      note: "Field fills & per-cell tags: [light] [medium] [hatch] [black] [bold] [left|center|right]",
+      insert: "{{table border=dotted header=none}}\n| [light bold] Light | [medium bold] Med |\n| [hatch bold] Hatch | [black center] Dark |",
+      preview: '<div class="mp-paper"><table class="mp-tbl mp-tbl-dotted"><tr><td class="mp-stipple-light mp-bold"><span class="mp-halo">Light</span></td><td class="mp-stipple-med mp-bold"><span class="mp-halo">Med</span></td></tr><tr><td class="mp-hatch mp-bold"><span class="mp-halo">Hatch</span></td><td class="mp-black" style="text-align:center">Dark</td></tr></table></div>',
+    },
+    {
+      code: "{{table border=solid grid=inner square=true width=360 header=none}}\n|   |   |   |\n|   |   |   |\n|   |   |   |",
+      note: "Empty square game grid (Tic-Tac-Toe, Sudoku, Bingo); also row_height=80",
+      insert: "{{table border=solid grid=inner square=true width=360 header=none}}\n|   |   |   |\n|   |   |   |\n|   |   |   |",
+      preview: '<div class="mp-paper"><table class="mp-tbl-ttt"><tr><td></td><td></td><td></td></tr><tr><td></td><td></td><td></td></tr><tr><td></td><td></td><td></td></tr></table></div>',
+    },
+    {
+      code: "{{weather days=1}}\n{{weather_graph}}",
+      note: "Live weather + 24h temperature curve (graph=false, forecast=false, location=City)",
+      insert: "{{weather days=1}}",
+      preview: '<div class="mp-paper"><div class="mp-bold">Berlin: 18°C</div><svg class="mp-svg" viewBox="0 0 130 34" width="130" height="34"><rect x="1" y="1" width="128" height="32" rx="4" fill="#fff" stroke="#111" stroke-width="1.2"/><path d="M8 26 Q35 24 62 12 T122 18" fill="none" stroke="#111" stroke-width="2"/><circle cx="72" cy="12" r="3" fill="#111"/></svg></div>',
+    },
+    {
+      code: "{{calendar days=1 day=today heading=false}}",
+      note: "Schedule events (days=1..14, day=today|tomorrow, empty=\"Free day\")",
+      insert: "{{calendar days=1 day=today heading=false}}",
+      preview: '<div class="mp-paper"><div><strong>09:00</strong> Standup</div><div><strong>14:00</strong> Lunch</div></div>',
+    },
+    {
+      code: "{{reminders day=today style=box}}",
+      note: "Chores & reminders (day=today|tomorrow|all, style=box|circle|brackets|bullet)",
+      insert: "{{reminders day=today style=box}}",
+      preview: '<div class="mp-paper"><div class="mp-check"><span class="mp-box"></span> Water plants</div><div class="mp-check"><span class="mp-box done"></span> Buy coffee</div></div>',
+    },
+    {
+      code: "{{maze shape=round difficulty=medium}}",
+      note: "Random maze! Shapes: square, round, free, diamond, hex · Levels: easy, medium, hard, expert",
+      insert: "{{maze shape=round difficulty=medium}}",
+      preview: '<div class="mp-paper"><svg class="mp-svg" viewBox="0 0 46 46" width="44" height="44"><circle cx="23" cy="23" r="20" fill="none" stroke="#111" stroke-width="1.8" stroke-dasharray="110 16"/><circle cx="23" cy="23" r="13" fill="none" stroke="#111" stroke-width="1.6" stroke-dasharray="62 20"/><circle cx="23" cy="23" r="6" fill="none" stroke="#111" stroke-width="1.6" stroke-dasharray="28 10"/><line x1="23" y1="3" x2="23" y2="10" stroke="#111" stroke-width="1.6"/><line x1="36" y1="23" x2="43" y2="23" stroke="#111" stroke-width="1.6"/><text x="23" y="25.5" font-size="6.5" font-weight="700" text-anchor="middle" fill="#111">E</text></svg></div>',
+    },
+    {
+      code: "{date} {date_long} {weekday} {time}\n{location_label} {weather_temp} {weather_min} {weather_max}",
+      note: "Live placeholders (plus CLI params like {args}, {sender}, {shape}, {difficulty})",
+      insert: "{weekday} · {weather_temp} ({weather_min} - {weather_max})",
+      preview: '<div class="mp-paper"><div>Thursday · 18°C</div><div class="muted" style="font-size:0.68rem">12°C – 20°C · Berlin</div></div>',
+    },
+  ];
+
+  function renderSyntaxGuide(containerId, targetTextareaId) {
+    const container = document.getElementById(containerId);
+    if (!container) return;
+    container.innerHTML = `
+      <table class="syntax-table">
+        <thead>
+          <tr>
+            <th style="width: 56%;">Syntax</th>
+            <th style="width: 44%;">Preview</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${SYNTAX_GUIDE_ITEMS.map(
+            (item, idx) => `
+            <tr data-sg-idx="${idx}" title="Click to insert into template">
+              <td>
+                <code class="syntax-code">${escapeHtml(item.code)}</code>
+                <span class="syntax-note">${escapeHtml(item.note)}</span>
+              </td>
+              <td>${item.preview}</td>
+            </tr>`
+          ).join("")}
+        </tbody>
+      </table>`;
+
+    container.querySelectorAll("tbody tr").forEach((tr) => {
+      tr.addEventListener("click", () => {
+        const item = SYNTAX_GUIDE_ITEMS[Number(tr.dataset.sgIdx)];
+        if (item) {
+          insertSnippetIntoTextarea(targetTextareaId, item.insert);
+          showToast("Inserted snippet into template!");
+        }
+      });
+    });
+  }
+
+  renderSyntaxGuide("receipt-syntax-guide", "receipt-body");
+  renderSyntaxGuide("tpl-syntax-guide", "tpl-body");
+
+  document.querySelectorAll("[data-tb-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const fn = TABLE_PRESETS[btn.dataset.tbPreset];
+      if (fn) fn();
+    });
+  });
+
+  function closeTableBuilder() {
+    tbModal.classList.add("hidden");
+  }
+
+  document.querySelectorAll("[data-open-table-builder]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      tableBuilderTargetId = btn.dataset.openTableBuilder || "receipt-body";
+      buildTableSnippetFromControls();
+      tbModal.classList.remove("hidden");
+    });
+  });
+
+  document.getElementById("tb-close").addEventListener("click", closeTableBuilder);
+  document.getElementById("tb-cancel").addEventListener("click", closeTableBuilder);
+  tbModal.querySelector(".modal-backdrop").addEventListener("click", closeTableBuilder);
+  document.getElementById("tb-insert").addEventListener("click", () => {
+    const txt = tbSnippet.value.trim();
+    if (txt) {
+      insertSnippetIntoTextarea(tableBuilderTargetId, txt);
+    }
+    closeTableBuilder();
   });
 
   tplForm.addEventListener("submit", async (e) => {
@@ -770,6 +1116,118 @@
     }
   });
 
+  let tgLimitUsageMap = new Map();
+
+  function refreshAllowedChatsDatalist(ids) {
+    const dl = document.getElementById("tg-allowed-chats-datalist");
+    if (!dl) return;
+    dl.innerHTML = (ids || []).map((id) => `<option value="${escapeHtml(id)}"></option>`).join("");
+  }
+
+  function renderTgLimitRow(rule = { chat_id: "", label: "", max_prints: 5, period: "day", enabled: true }) {
+    const container = document.getElementById("tg-limits-list");
+    const emptyHint = container.querySelector(".tg-limits-empty");
+    if (emptyHint) emptyHint.remove();
+
+    const key = `${rule.chat_id}:${rule.period}`;
+    const usage = tgLimitUsageMap.get(key);
+    const usedText = usage ? `${usage.used}/${rule.max_prints}` : `0/${rule.max_prints}`;
+    const exceededClass = usage && usage.exceeded ? "exceeded" : "";
+
+    const row = document.createElement("div");
+    row.className = "tg-limit-row";
+    row.innerHTML = `
+      <input type="checkbox" class="tl-enabled" title="Enable/disable rule" ${rule.enabled !== false ? "checked" : ""} />
+      <input type="text" class="tl-chat-id" list="tg-allowed-chats-datalist" placeholder="Chat ID (e.g. 123456789)" value="${escapeHtml(rule.chat_id ?? "")}" />
+      <input type="text" class="tl-label" placeholder="Label (optional)" value="${escapeHtml(rule.label ?? "")}" />
+      <input type="number" class="tl-max" min="1" max="10000" value="${escapeHtml(rule.max_prints ?? 5)}" title="Max prints" />
+      <select class="tl-period">
+        <option value="hour" ${rule.period === "hour" ? "selected" : ""}>per hour</option>
+        <option value="day" ${!rule.period || rule.period === "day" ? "selected" : ""}>per day</option>
+        <option value="week" ${rule.period === "week" ? "selected" : ""}>per week</option>
+      </select>
+      <span class="pill tg-limit-usage ${exceededClass}" title="Prints used in current window">${usedText}</span>
+      <button type="button" class="btn btn-sm tl-reset" title="Reset print counter for this Chat ID">Reset</button>
+      <button type="button" class="btn btn-sm btn-danger tl-del" title="Remove limit">×</button>
+    `;
+
+    row.querySelector(".tl-reset").addEventListener("click", async () => {
+      const cid = row.querySelector(".tl-chat-id").value.trim();
+      if (!cid || Number.isNaN(Number(cid))) {
+        showToast("Enter a valid numeric Chat ID first.");
+        return;
+      }
+      try {
+        await api(`/api/telegram/limits/${encodeURIComponent(cid)}/reset`, { method: "POST" });
+        showToast(`Reset print counter for chat ${cid}.`);
+        await loadTelegramLimitUsage();
+      } catch (e) {
+        showToast(`Reset failed: ${e.message}`);
+      }
+    });
+
+    row.querySelector(".tl-del").addEventListener("click", () => {
+      row.remove();
+      if (!container.querySelector(".tg-limit-row")) {
+        container.innerHTML = '<div class="muted tg-limits-empty">No per-chat limits set (all allowed chats are unlimited).</div>';
+      }
+    });
+
+    container.appendChild(row);
+  }
+
+  function renderTgLimitsList(limits) {
+    const container = document.getElementById("tg-limits-list");
+    container.innerHTML = "";
+    if (!limits || !limits.length) {
+      container.innerHTML = '<div class="muted tg-limits-empty">No per-chat limits set (all allowed chats are unlimited).</div>';
+      return;
+    }
+    limits.forEach((rule) => renderTgLimitRow(rule));
+  }
+
+  function readTgLimitsForm() {
+    const limits = [];
+    document.querySelectorAll("#tg-limits-list .tg-limit-row").forEach((row) => {
+      const rawId = row.querySelector(".tl-chat-id").value.trim();
+      if (rawId === "" || !/^-?\d+$/.test(rawId)) return;
+      const maxVal = Math.max(1, Number(row.querySelector(".tl-max").value) || 1);
+      limits.push({
+        chat_id: Number(rawId),
+        label: row.querySelector(".tl-label").value.trim(),
+        max_prints: maxVal,
+        period: row.querySelector(".tl-period").value || "day",
+        enabled: row.querySelector(".tl-enabled").checked,
+      });
+    });
+    return limits;
+  }
+
+  async function loadTelegramLimitUsage() {
+    try {
+      const items = await api("/api/telegram/limits/usage");
+      tgLimitUsageMap = new Map(items.map((it) => [`${it.chat_id}:${it.period}`, it]));
+      document.querySelectorAll("#tg-limits-list .tg-limit-row").forEach((row) => {
+        const cid = row.querySelector(".tl-chat-id").value.trim();
+        const period = row.querySelector(".tl-period").value;
+        const maxVal = Number(row.querySelector(".tl-max").value) || 1;
+        const pill = row.querySelector(".tg-limit-usage");
+        const usage = tgLimitUsageMap.get(`${cid}:${period}`);
+        if (usage) {
+          pill.textContent = `${usage.used}/${maxVal}`;
+          pill.classList.toggle("exceeded", Boolean(usage.exceeded));
+        } else {
+          pill.textContent = `0/${maxVal}`;
+          pill.classList.remove("exceeded");
+        }
+      });
+    } catch {}
+  }
+
+  document.getElementById("btn-add-tg-limit").addEventListener("click", () => {
+    renderTgLimitRow();
+  });
+
   document.getElementById("form-telegram").addEventListener("submit", async (e) => {
     e.preventDefault();
     if (!currentConfig) return;
@@ -789,6 +1247,7 @@
       print_sender_header: f.print_sender_header.checked,
       default_dither: f.default_dither.value,
       default_contrast: Number(f.default_contrast.value) || 1.15,
+      chat_print_limits: readTgLimitsForm(),
     };
     try {
       await api("/api/config", {
@@ -797,6 +1256,7 @@
         body: JSON.stringify(updated),
       });
       await loadConfig();
+      await loadTelegramLimitUsage();
       await loadStatus();
       showToast("Telegram settings saved!");
     } catch (err) {
@@ -1060,21 +1520,7 @@
     sf.max_status_errors.value = sc.max_status_errors;
 
     // Receipt form
-    const rf = receiptForm.elements;
-    const rc = currentConfig.receipt;
-    rf.morning_print_enabled.checked = rc.morning_print_enabled;
-    rf.morning_print_time.value = rc.morning_print_time;
-    rf.header_title.value = rc.header_title;
-    rf.header_subtitle.value = rc.header_subtitle;
-    rf.show_date.checked = rc.show_date;
-    rf.date_format.value = rc.date_format;
-    rf.divider_style.value = rc.divider_style;
-    rf.checkbox_style.value = rc.checkbox_style;
-    rf.font_scale.value = rc.font_scale;
-    document.getElementById("val-receipt-scale").textContent = Number(rc.font_scale).toFixed(2);
-    rf.custom_note.value = rc.custom_note;
-    rf.footer_text.value = rc.footer_text;
-    renderReceiptSectionList(rc);
+    populateReceiptForm(currentConfig.receipt);
 
     // Telegram form
     const tf = document.getElementById("form-telegram").elements;
@@ -1086,6 +1532,8 @@
     tf.print_sender_header.checked = tg.print_sender_header;
     tf.default_dither.value = tg.default_dither;
     tf.default_contrast.value = tg.default_contrast;
+    refreshAllowedChatsDatalist(tg.allowed_chat_ids || []);
+    renderTgLimitsList(tg.chat_print_limits || []);
 
     // Settings form
     const cf = document.getElementById("form-settings").elements;
@@ -1139,8 +1587,13 @@
 
   // Initial load
   (async () => {
-    await loadConfig();
-    await Promise.all([loadStatus(), loadTasks(), loadHistory(), loadTemplates()]);
+    try {
+      await loadConfig();
+    } catch (e) {
+      console.error("Failed loading config:", e);
+      showToast(`Config load error: ${e.message}`);
+    }
+    await Promise.allSettled([loadStatus(), loadTasks(), loadHistory(), loadTemplates(), loadTelegramLimitUsage()]);
     refreshPreviews();
     setInterval(loadStatus, 20000);
   })();

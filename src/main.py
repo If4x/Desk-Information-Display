@@ -45,7 +45,10 @@ def main() -> None:
 
     configure_logging(args.log_level)
     app = create_app()
-    uvicorn.run(app, host=args.host, port=args.port, log_level=args.log_level.lower())
+    try:
+        uvicorn.run(app, host=args.host, port=args.port, log_level=args.log_level.lower())
+    except KeyboardInterrupt:
+        pass
 
 
 if __name__ == "__main__":

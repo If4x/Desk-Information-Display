@@ -10,7 +10,7 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi import Body, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -29,6 +29,7 @@ from src.models import (
 )
 from src.services.command_templates import format_help_message
 from src.services.scheduler import DeskController
+from src.services.telegram_bot import get_chat_limit_usage
 from src.services.weather import geocode_city
 from src.storage import Storage
 
@@ -97,6 +98,8 @@ def create_app(
         await controller.startup()
         try:
             yield
+        except asyncio.CancelledError:
+            pass
         finally:
             await controller.shutdown()
 
@@ -107,12 +110,35 @@ def create_app(
     app.mount("/static", StaticFiles(directory=str(WEB_DIR / "static")), name="static")
     templates = Jinja2Templates(directory=str(WEB_DIR / "templates"))
 
+    def _compute_asset_version() -> str:
+        mtimes = []
+        for name in ("app.js", "style.css"):
+            p = WEB_DIR / "static" / name
+            try:
+                mtimes.append(str(p.stat().st_mtime_ns))
+            except OSError:
+                mtimes.append("0")
+        return "-".join(mtimes)
+
+    @app.middleware("http")
+    async def _static_no_stale_cache(request: Request, call_next):
+        response = await call_next(request)
+        if request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-cache, must-revalidate"
+        return response
+
     # ------------------------------------------------------------------
     # Web UI Page
     # ------------------------------------------------------------------
     @app.get("/", response_class=HTMLResponse)
     async def index(request: Request):
-        return templates.TemplateResponse(request, "index.html", {})
+        resp = templates.TemplateResponse(
+            request,
+            "index.html",
+            {"asset_version": _compute_asset_version()},
+        )
+        resp.headers["Cache-Control"] = "no-store, max-age=0"
+        return resp
 
     # ------------------------------------------------------------------
     # Screen / ePaper Simulator & Button API
@@ -151,7 +177,7 @@ def create_app(
     # ------------------------------------------------------------------
     @app.get("/api/receipt/preview.png")
     async def receipt_preview_png():
-        rendered = await asyncio.to_thread(controller.render_morning_preview)
+        rendered = await controller.render_morning_receipt_async(prefer_cached_weather=True)
         decorated = await asyncio.to_thread(_decorate_receipt_preview, rendered.image)
         data = await asyncio.to_thread(_image_to_png_bytes, decorated)
         return Response(
@@ -160,9 +186,29 @@ def create_app(
             headers={"Cache-Control": "no-store, max-age=0"},
         )
 
+    @app.post("/api/receipt/preview")
+    async def preview_morning_receipt_draft(design: ReceiptDesignConfig):
+        try:
+            rendered = await controller.render_morning_receipt_async(
+                design=design,
+                prefer_cached_weather=True,
+            )
+            decorated = await asyncio.to_thread(_decorate_receipt_preview, rendered.image)
+            png_bytes = await asyncio.to_thread(_image_to_png_bytes, decorated)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            "image_base64": base64.b64encode(png_bytes).decode("ascii"),
+            "plain_text": rendered.plain_text,
+        }
+
+    @app.get("/api/receipt/default-template")
+    async def get_default_morning_template():
+        return ReceiptDesignConfig().model_dump(mode="json")
+
     @app.post("/api/receipt/print/morning")
-    async def print_morning_now():
-        job = await controller.print_morning_receipt(source="web_ui")
+    async def print_morning_now(design: Optional[ReceiptDesignConfig] = Body(default=None)):
+        job = await controller.print_morning_receipt(source="web_ui", design=design)
         return job.model_dump(mode="json")
 
     @app.post("/api/receipt/print/text")
@@ -488,6 +534,15 @@ def create_app(
             "weather_is_mock": bool(controller.weather_data and controller.weather_data.is_mock),
             "pyicloud_needs_2fa": controller.tasks_service.pyicloud_needs_2fa,
         }
+
+    @app.get("/api/telegram/limits/usage")
+    async def get_telegram_limits_usage():
+        return get_chat_limit_usage(storage, controller.config.telegram)
+
+    @app.post("/api/telegram/limits/{chat_id}/reset")
+    async def reset_telegram_chat_limit(chat_id: int):
+        cleared = storage.clear_telegram_print_usage(chat_id=chat_id)
+        return {"chat_id": chat_id, "cleared": cleared}
 
     @app.delete("/api/status/errors")
     async def clear_error_log():

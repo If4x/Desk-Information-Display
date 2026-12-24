@@ -513,14 +513,14 @@ def build_native_receipt_payload(
         elif kind == "divider":
             style = str(op[1])
             line_map = {
-                "double": "=" * 40,
-                "solid": "_" * 40,
-                "dotted": ". " * 20,
-                "stars": "* " * 20,
-                "dashed": "-" * 40,
+                "double": "=" * FONT_A_COLS,
+                "solid": "_" * FONT_A_COLS,
+                "dotted": ". " * (FONT_A_COLS // 2),
+                "stars": "* " * (FONT_A_COLS // 2),
+                "dashed": "-" * FONT_A_COLS,
             }
-            line = line_map.get(style, "-" * 40)
-            _set_align(ESC_ALIGN_CENTER)
+            line = line_map.get(style, "-" * FONT_A_COLS)
+            _set_align(ESC_ALIGN_LEFT)
             parts.append(_encode_cp1252(line) + b"\n")
 
         elif kind == "centered_text":
@@ -575,8 +575,8 @@ def build_native_receipt_payload(
 
         elif kind == "section_heading":
             _, title = op
-            banner = f" {str(title).strip()} ".ljust(40)[:40]
-            _set_align(ESC_ALIGN_CENTER)
+            banner = f" {str(title).strip()} ".ljust(FONT_A_COLS)[:FONT_A_COLS]
+            _set_align(ESC_ALIGN_LEFT)
             parts.extend([
                 ESC_BOLD_ON,
                 GS_REVERSE_ON,
@@ -587,19 +587,37 @@ def build_native_receipt_payload(
             ])
 
         elif kind == "checkbox":
-            _, title, subtitle, checked, style = op
+            title = op[1]
+            subtitle = op[2]
+            checked = op[3]
+            style = op[4]
+            strip_img = op[5] if len(op) > 5 else None
             _set_align(ESC_ALIGN_LEFT)
-            if style == "circle":
-                mark = "(X) " if checked else "( ) "
+            if style in ("box", "circle") and isinstance(strip_img, Image.Image):
+                parts.append(
+                    _encode_raster_strips(
+                        strip_img,
+                        target_width_px=min(int(target_width_px), 512),
+                        strip_height=strip_height,
+                        trim_vertical_whitespace=False,
+                        trim_horizontal_symmetric=False,
+                        bx=1,
+                        by=1,
+                    )
+                )
+                parts.append(_feed_dots_cmd(8))
             else:
-                mark = "[X] " if checked else "[ ] "
-            for ln in _wrap_indented(mark, str(title), width=FONT_A_COLS):
-                parts.append(_encode_cp1252(ln) + b"\n")
-            if subtitle:
-                parts.append(ESC_FONT_B)
-                for sln in _wrap_indented("    ", str(subtitle), width=FONT_B_COLS):
-                    parts.append(_encode_cp1252(sln) + b"\n")
-                parts.append(ESC_FONT_A)
+                if style == "circle":
+                    mark = "(X) " if checked else "( ) "
+                else:
+                    mark = "[X] " if checked else "[ ] "
+                for ln in _wrap_indented(mark, str(title), width=FONT_A_COLS):
+                    parts.append(_encode_cp1252(ln) + b"\n")
+                if subtitle:
+                    parts.append(ESC_FONT_B)
+                    for sln in _wrap_indented("    ", str(subtitle), width=FONT_B_COLS):
+                        parts.append(_encode_cp1252(sln) + b"\n")
+                    parts.append(ESC_FONT_A)
 
         elif kind == "key_value":
             _, left, right, bold_left = op

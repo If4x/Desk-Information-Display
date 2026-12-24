@@ -327,14 +327,16 @@ def test_serial_printer_dsr_offline_and_timeout_handling(
 
 def test_native_escpos_morning_receipt_is_styled_and_dramatically_smaller_than_raster() -> None:
     renderer = ReceiptRenderer()
+    sample_tasks = [
+        TaskItem(id="1", title="Water desk plants", notes="Check soil", source="local", recurrence="daily"),
+        TaskItem(id="2", title="Buy coffee", source="webhook", due_time="10:00", completed=True),
+    ]
+    # Default morning receipt includes the embedded 24h temperature graph via buffered GS ( L
     rendered = renderer.render_morning_receipt(
         design=ReceiptDesignConfig(),
         weather=build_mock_weather(WeatherConfig()),
         events=build_sample_events(),
-        tasks=[
-            TaskItem(id="1", title="Water desk plants", notes="Check soil", source="local", recurrence="daily"),
-            TaskItem(id="2", title="Buy coffee", source="webhook", due_time="10:00", completed=True),
-        ],
+        tasks=sample_tasks,
         printer_width_px=512,
     )
     assert rendered.escpos_ops
@@ -343,10 +345,59 @@ def test_native_escpos_morning_receipt_is_styled_and_dramatically_smaller_than_r
     raster_bytes = build_raster_receipt_payload(
         rendered.image, target_width_px=512, feed_lines=3, cut_paper=True, trim_vertical_whitespace=True
     )
+    assert GS_L_PRINT_BUFFERED in native_bytes
+    assert len(raster_bytes) > len(native_bytes) * 2
 
-    # Native ESC/POS is >15x smaller than full raster -> ~10-20x faster over 38400 baud RS-232
-    assert len(native_bytes) < 2000
-    assert len(raster_bytes) > len(native_bytes) * 15
+    # Text-only morning receipt (graph=false, monospace brackets) is >15x smaller than full raster
+    text_only_design = ReceiptDesignConfig(
+        checkbox_style="brackets",
+        body=(
+            "# WEATHER\n{{weather days=1 graph=false}}\n\n"
+            "# TODAY'S SCHEDULE\n{{calendar days=1 day=today heading=false}}\n\n"
+            "# TODAY'S CHORES & TASKS\n{{reminders day=today}}\n"
+        ),
+    )
+    text_only_rendered = renderer.render_morning_receipt(
+        design=text_only_design,
+        weather=build_mock_weather(WeatherConfig()),
+        events=build_sample_events(),
+        tasks=sample_tasks,
+        printer_width_px=512,
+    )
+    text_only_native = build_native_receipt_payload(
+        text_only_rendered.escpos_ops, target_width_px=512, feed_lines=3, cut_paper=True
+    )
+    text_only_raster = build_raster_receipt_payload(
+        text_only_rendered.image, target_width_px=512, feed_lines=3, cut_paper=True, trim_vertical_whitespace=True
+    )
+    assert len(text_only_native) < 2000
+    assert len(text_only_raster) > len(text_only_native) * 15
+
+    # Section headings span full 42-column printable width, left-aligned (no center indent!)
+    expected_weather_banner = b" WEATHER".ljust(FONT_A_COLS)
+    assert GS_REVERSE_ON + expected_weather_banner + GS_REVERSE_OFF in native_bytes
+    assert ESC_ALIGN_LEFT + ESC_BOLD_ON + GS_REVERSE_ON in text_only_native or (
+        GS_REVERSE_ON + expected_weather_banner + GS_REVERSE_OFF in text_only_native
+    )
+
+    # Drawn square-box & circle checkboxes render as crisp left-aligned GS ( L graphics, not ASCII `[ ]`
+    box_design = ReceiptDesignConfig(
+        header_title="",
+        show_date=False,
+        divider_style="none",
+        checkbox_style="box",
+        body="{{reminders day=today}}",
+    )
+    box_rendered = renderer.render_morning_receipt(
+        design=box_design,
+        weather=None,
+        events=[],
+        tasks=sample_tasks,
+        printer_width_px=512,
+    )
+    box_native = build_native_receipt_payload(box_rendered.escpos_ops, target_width_px=512)
+    assert GS_L_PRINT_BUFFERED in box_native
+    assert b"[ ] Water desk plants" not in box_native
 
     # Simple text receipt is ultra-compact (< 250 bytes, ~0.06s at 38400 baud)
     text_rendered = renderer.render_text_receipt("Hallo!", title="TELEGRAM MESSAGE", sender="User", printer_width_px=512)

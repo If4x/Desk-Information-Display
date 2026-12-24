@@ -6,7 +6,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class ScreenView(str, Enum):
@@ -175,6 +175,14 @@ class ICloudConfig(BaseModel):
     use_sample_data_when_unconfigured: bool = True
 
 
+class ChatPrintLimit(BaseModel):
+    chat_id: int
+    label: str = ""
+    max_prints: int = Field(default=5, ge=1, le=10000)
+    period: Literal["hour", "day", "week"] = "day"
+    enabled: bool = True
+
+
 class TelegramConfig(BaseModel):
     enabled: bool = False
     bot_token: str = ""
@@ -183,6 +191,7 @@ class TelegramConfig(BaseModel):
     print_sender_header: bool = True
     default_dither: DitherMethod = DitherMethod.ATKINSON
     default_contrast: float = 1.15
+    chat_print_limits: list[ChatPrintLimit] = Field(default_factory=list)
 
 
 class ScreenDesignConfig(BaseModel):
@@ -212,6 +221,27 @@ class ScreenDesignConfig(BaseModel):
     max_status_errors: int = Field(default=5, ge=1, le=12)
 
 
+def build_default_morning_body(design: "ReceiptDesignConfig") -> str:
+    """Synthesize a clean editable template body from morning receipt section settings."""
+    sections: list[str] = []
+    for section in design.section_order:
+        if section == "weather" and design.show_weather:
+            sections.append("# WEATHER\n{{weather days=1}}")
+        elif section == "calendar" and design.show_calendar:
+            sections.append("# TODAY'S SCHEDULE\n{{calendar days=1 day=today heading=false}}")
+        elif section == "chores" and design.show_chores:
+            sections.append("# TODAY'S CHORES & TASKS\n{{reminders day=today}}")
+        elif section == "notes" and design.show_notes and design.custom_note.strip():
+            note_lines = [
+                f"^ {ln.strip()}"
+                for ln in design.custom_note.strip().splitlines()
+                if ln.strip()
+            ]
+            if note_lines:
+                sections.append("---\n" + "\n".join(note_lines))
+    return "\n\n".join(sections)
+
+
 class ReceiptDesignConfig(BaseModel):
     morning_print_enabled: bool = True
     morning_print_time: str = "07:00"  # HH:MM 24h
@@ -219,11 +249,11 @@ class ReceiptDesignConfig(BaseModel):
     header_subtitle: str = "Daily Briefing"
     show_date: bool = True
     date_format: str = "%A, %d %B %Y"
-    divider_style: Literal["double", "dashed", "dotted", "solid", "stars"] = "dashed"
+    divider_style: Literal["double", "dashed", "dotted", "solid", "stars", "none"] = "dashed"
     font_scale: float = Field(default=1.0, ge=0.75, le=1.4)
     checkbox_style: Literal["box", "circle", "brackets"] = "box"
 
-    # Ordered list of sections on the morning receipt
+    # Legacy section settings (auto-migrated into `body` when `body` is unset)
     section_order: list[Literal["weather", "calendar", "chores", "notes"]] = Field(
         default_factory=lambda: ["weather", "calendar", "chores", "notes"]
     )
@@ -233,6 +263,13 @@ class ReceiptDesignConfig(BaseModel):
     show_notes: bool = True
     custom_note: str = "Have a productive day!"
     footer_text: str = "Desk Information Display"
+    body: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _ensure_template_body(self) -> "ReceiptDesignConfig":
+        if self.body is None:
+            self.body = build_default_morning_body(self)
+        return self
 
 
 class CommandParameter(BaseModel):
