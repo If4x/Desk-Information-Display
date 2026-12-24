@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 import math
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from PIL import Image, ImageDraw
 
@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 
 BLACK = 0
 WHITE = 255
+PLAIN_TEXT_COLS = 42  # Epson TM-T88IV Font A printable width (42 chars/line)
 
 
 def _resolve_hourly_points(weather: WeatherData) -> list[HourlyTempPoint]:
@@ -230,28 +231,33 @@ def _draw_receipt_temp_graph(
 class RenderedReceipt:
     image: Image.Image  # 1-bit monochrome image ready for TM-T88IV raster print & preview
     plain_text: str     # Plain-text ESC/POS fallback
+    escpos_ops: list[tuple[Any, ...]] = field(default_factory=list)  # Structured native ESC/POS ops
 
 
 class _ReceiptCanvasBuilder:
-    """Two-pass or dynamic-height vertical builder for crisp 576px thermal receipts."""
+    """Two-pass or dynamic-height vertical builder for crisp thermal receipts + fast native ESC/POS."""
 
     def __init__(self, width: int = 576, margin_x: int = 16) -> None:
         self.width = width
         self.margin_x = margin_x
         self.content_w = width - margin_x * 2
         self._ops: list[tuple] = []
+        self.escpos_ops: list[tuple[Any, ...]] = []
         self._y = 12
         self._measure_img = Image.new("L", (16, 16), WHITE)
         self._measure_draw = ImageDraw.Draw(self._measure_img)
 
     def spacer(self, px: int) -> None:
         self._y += px
+        self.escpos_ops.append(("spacer", px))
 
     def divider(self, style: str = "dashed") -> None:
         self._ops.append(("divider", self._y, style))
+        self.escpos_ops.append(("divider", style))
         self._y += 18
 
     def centered_text(self, text: str, font_size: int, bold: bool = False) -> None:
+        self.escpos_ops.append(("centered_text", text, font_size, bold))
         font = get_font(font_size, bold=bold)
         lines = wrap_text(self._measure_draw, text, font, self.content_w)
         for line in lines:
@@ -263,6 +269,9 @@ class _ReceiptCanvasBuilder:
             self._y += h + max(8, int(font_size * 0.3))
 
     def left_text(self, text: str, font_size: int, bold: bool = False, indent: int = 0, mono: bool = False) -> None:
+        indent_chars = max(0, round(indent / 10))
+        use_font_b = font_size <= 16 and not bold
+        self.escpos_ops.append(("left_text", text, font_size, bold, indent_chars, use_font_b))
         font = get_font(font_size, bold=bold, mono=mono)
         lines = wrap_text(self._measure_draw, text, font, max(60, self.content_w - indent))
         for line in lines:
@@ -272,6 +281,7 @@ class _ReceiptCanvasBuilder:
             self._y += h + 7
 
     def section_heading(self, title: str, font_size: int) -> None:
+        self.escpos_ops.append(("section_heading", title))
         font = get_font(font_size, bold=True)
         bbox = self._measure_draw.textbbox((0, 0), title, font=font)
         text_h = bbox[3] - bbox[1]
@@ -288,6 +298,7 @@ class _ReceiptCanvasBuilder:
         style: str,
         font_size: int,
     ) -> None:
+        self.escpos_ops.append(("checkbox", title, subtitle, checked, style))
         font = get_font(font_size, bold=False)
         sub_font = get_font(max(14, int(font_size * 0.78)), bold=False)
         box_w = 22
@@ -309,6 +320,7 @@ class _ReceiptCanvasBuilder:
         self._y += 8
 
     def key_value_row(self, left: str, right: str, font_size: int, bold_left: bool = True) -> None:
+        self.escpos_ops.append(("key_value", left, right, bold_left))
         l_font = get_font(font_size, bold=bold_left, mono=True)
         r_font = get_font(font_size, bold=False)
         lbbox = self._measure_draw.textbbox((0, 0), left, font=l_font)
@@ -326,7 +338,11 @@ class _ReceiptCanvasBuilder:
             row_y += max(lh if idx == 0 else 0, rh) + 7
         self._y = max(self._y + lh + 7, row_y) + 3
 
-    def image_block(self, bw_image: Image.Image) -> None:
+    def image_block(
+        self,
+        bw_image: Image.Image,
+        photo_spec: Optional[tuple[bytes, DitherMethod, float, float]] = None,
+    ) -> None:
         img_1 = bw_image.convert("1")
         if img_1.width > self.content_w:
             ratio = self.content_w / float(img_1.width)
@@ -335,11 +351,32 @@ class _ReceiptCanvasBuilder:
             img_1 = img_1.resize((self.content_w, new_h), resample).convert("1")
         x = (self.width - img_1.width) // 2
         self._ops.append(("image", x, self._y, img_1))
+        if photo_spec is not None:
+            raw_bytes, dither, contrast, brightness = photo_spec
+            self.escpos_ops.append(("photo", raw_bytes, dither, contrast, brightness))
+        else:
+            self.escpos_ops.append(("image", img_1, True))
         self._y += img_1.height + 12
 
     def temperature_graph(self, weather: WeatherData, now: datetime, font_scale: float = 1.0) -> None:
         chart_h = max(185, int(204 * max(0.85, min(1.25, font_scale))))
         self._ops.append(("temp_graph", self._y, chart_h, weather, now, font_scale))
+        # Also build a standalone compact graph bitmap for fast buffered GS ( L printing
+        graph_w = min(self.content_w, 512)
+        graph_img = Image.new("L", (graph_w, chart_h + 2), WHITE)
+        graph_draw = ImageDraw.Draw(graph_img)
+        _draw_receipt_temp_graph(
+            graph_img,
+            graph_draw,
+            0,
+            0,
+            graph_w - 1,
+            chart_h,
+            weather,
+            now,
+            font_scale=font_scale,
+        )
+        self.escpos_ops.append(("image", graph_img.convert("1", dither=Image.Dither.NONE), True))
         self._y += chart_h + 12
 
     def ascii_block(self, lines: list[str], base_font_size: int = 18) -> None:
@@ -351,6 +388,7 @@ class _ReceiptCanvasBuilder:
             cleaned.pop()
         if not cleaned:
             return
+        self.escpos_ops.append(("ascii", cleaned))
 
         # Pick largest crisp monospace font where the widest line fits inside content_w
         chosen_size = max(10, base_font_size)
@@ -457,17 +495,17 @@ class ReceiptRenderer:
         # Header
         if design.header_title:
             b.centered_text(design.header_title, int(34 * s), bold=True)
-            plain.append(design.header_title.center(48))
+            plain.append(design.header_title.center(PLAIN_TEXT_COLS))
         if design.header_subtitle:
             b.centered_text(design.header_subtitle, int(20 * s), bold=False)
-            plain.append(design.header_subtitle.center(48))
+            plain.append(design.header_subtitle.center(PLAIN_TEXT_COLS))
         if design.show_date:
             date_str = now.strftime(design.date_format)
             b.centered_text(date_str, int(20 * s), bold=True)
-            plain.append(date_str.center(48))
+            plain.append(date_str.center(PLAIN_TEXT_COLS))
 
         b.divider(design.divider_style)
-        plain.append("-" * 48)
+        plain.append("-" * PLAIN_TEXT_COLS)
 
         # Render sections in user-configured order
         for section in design.section_order:
@@ -552,10 +590,10 @@ class ReceiptRenderer:
             b.divider(design.divider_style)
             b.centered_text(design.footer_text.strip(), int(16 * s), bold=False)
             b.centered_text(f"Printed {now.strftime('%Y-%m-%d %H:%M')}", int(14 * s), bold=False)
-            plain.append("-" * 48)
-            plain.append(design.footer_text.strip().center(48))
+            plain.append("-" * PLAIN_TEXT_COLS)
+            plain.append(design.footer_text.strip().center(PLAIN_TEXT_COLS))
 
-        return RenderedReceipt(image=b.build(), plain_text="\n".join(plain))
+        return RenderedReceipt(image=b.build(), plain_text="\n".join(plain), escpos_ops=b.escpos_ops)
 
     def render_text_receipt(
         self,
@@ -572,7 +610,7 @@ class ReceiptRenderer:
 
         if title:
             b.centered_text(title, int(28 * font_scale), bold=True)
-            plain.append(title.center(48))
+            plain.append(title.center(PLAIN_TEXT_COLS))
         meta_parts = []
         if sender:
             meta_parts.append(f"From: {sender}")
@@ -582,7 +620,7 @@ class ReceiptRenderer:
         plain.append(meta_line)
 
         b.divider("dashed")
-        plain.append("-" * 48)
+        plain.append("-" * PLAIN_TEXT_COLS)
         b.spacer(6)
 
         b.left_text(text.strip() or "(Empty message)", int(22 * font_scale), bold=False)
@@ -590,7 +628,7 @@ class ReceiptRenderer:
 
         b.spacer(10)
         b.divider("dotted")
-        return RenderedReceipt(image=b.build(), plain_text="\n".join(plain))
+        return RenderedReceipt(image=b.build(), plain_text="\n".join(plain), escpos_ops=b.escpos_ops)
 
     def render_image_receipt(
         self,
@@ -619,7 +657,7 @@ class ReceiptRenderer:
             contrast=contrast,
             brightness=brightness,
         )
-        b.image_block(bw_img)
+        b.image_block(bw_img, photo_spec=(image_bytes, dither, contrast, brightness))
 
         if caption.strip():
             b.spacer(4)
@@ -628,7 +666,7 @@ class ReceiptRenderer:
 
         b.spacer(6)
         b.divider("dotted")
-        return RenderedReceipt(image=b.build(), plain_text="\n".join(plain))
+        return RenderedReceipt(image=b.build(), plain_text="\n".join(plain), escpos_ops=b.escpos_ops)
 
     def render_command_template_receipt(
         self,
@@ -652,17 +690,17 @@ class ReceiptRenderer:
 
         if hdr_title:
             b.centered_text(hdr_title, int(30 * s), bold=True)
-            plain.append(hdr_title.center(48))
+            plain.append(hdr_title.center(PLAIN_TEXT_COLS))
         if hdr_sub:
             b.centered_text(hdr_sub, int(19 * s), bold=False)
-            plain.append(hdr_sub.center(48))
+            plain.append(hdr_sub.center(PLAIN_TEXT_COLS))
         if tpl.show_date:
             date_str = now.strftime("%A, %d %b %Y · %H:%M")
             b.centered_text(date_str, int(16 * s), bold=False)
-            plain.append(date_str.center(48))
+            plain.append(date_str.center(PLAIN_TEXT_COLS))
         if has_header and tpl.divider_style != "none":
             b.divider(tpl.divider_style)
-            plain.append("-" * 48)
+            plain.append("-" * PLAIN_TEXT_COLS)
 
         raw_lines = tpl.body.splitlines()
         idx = 0
@@ -771,16 +809,16 @@ class ReceiptRenderer:
             elif s_line in ("---", "===", "***"):
                 style = "double" if s_line == "===" else "stars" if s_line == "***" else (tpl.divider_style if tpl.divider_style != "none" else "dashed")
                 b.divider(style)
-                plain.append("-" * 48)
+                plain.append("-" * PLAIN_TEXT_COLS)
             elif s_line.startswith("## "):
                 b.centered_text(s_line[3:].strip(), int(26 * s), bold=True)
-                plain.append(s_line[3:].strip().center(48))
+                plain.append(s_line[3:].strip().center(PLAIN_TEXT_COLS))
             elif s_line.startswith("# "):
                 b.section_heading(s_line[2:].strip(), int(19 * s))
                 plain.append(f"[{s_line[2:].strip()}]")
             elif s_line.startswith("^ "):
                 b.centered_text(s_line[2:].strip(), int(19 * s), bold=False)
-                plain.append(s_line[2:].strip().center(48))
+                plain.append(s_line[2:].strip().center(PLAIN_TEXT_COLS))
             elif s_line.startswith("**") and s_line.endswith("**") and len(s_line) > 4:
                 b.left_text(s_line[2:-2].strip(), int(21 * s), bold=True)
                 plain.append(s_line[2:-2].strip())
@@ -794,6 +832,6 @@ class ReceiptRenderer:
             if tpl.divider_style != "none":
                 b.divider(tpl.divider_style)
             b.centered_text(footer, int(15 * s), bold=False)
-            plain.append(footer.center(48))
+            plain.append(footer.center(PLAIN_TEXT_COLS))
 
-        return RenderedReceipt(image=b.build(), plain_text="\n".join(plain))
+        return RenderedReceipt(image=b.build(), plain_text="\n".join(plain), escpos_ops=b.escpos_ops)

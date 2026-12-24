@@ -818,18 +818,29 @@
     box.innerHTML = '<span class="muted">Scanning USB-RS232 serial ports...</span>';
     try {
       const ports = await api("/api/hardware/serial-ports");
+      const autoOption = `
+        <button type="button" class="city-option" data-port="auto">
+          <strong>auto</strong> — Auto-detect FTDI FT232R (VID:PID 0403:6001) on Windows &amp; Linux
+        </button>`;
       if (!ports.length) {
-        box.innerHTML = '<span class="muted">No serial ports detected. Plug in your USB-to-RS232 adapter or type the port manually (e.g. /dev/ttyUSB0 or COM3).</span>';
-        return;
-      }
-      box.innerHTML = ports
-        .map(
-          (p) => `
+        box.innerHTML =
+          autoOption +
+          '<span class="muted">No serial ports detected right now. Plug in the FTDI USB-to-RS232 adapter or type the port manually (e.g. COM15 or /dev/ttyUSB0).</span>';
+      } else {
+        box.innerHTML =
+          autoOption +
+          ports
+            .map((p) => {
+              const tag = p.is_ftdi_printer ? ' <span class="pill">FTDI TM-T88IV</span>' : "";
+              const vidPid = p.vid && p.pid ? ` [${p.vid}:${p.pid}]` : "";
+              const serial = p.serial_number ? ` SN:${escapeHtml(p.serial_number)}` : "";
+              return `
           <button type="button" class="city-option" data-port="${escapeHtml(p.device)}">
-            <strong>${escapeHtml(p.device)}</strong> — ${escapeHtml(p.description || "Serial Port")}
-          </button>`
-        )
-        .join("");
+            <strong>${escapeHtml(p.device)}</strong> — ${escapeHtml(p.description || "Serial Port")}${vidPid}${serial}${tag}
+          </button>`;
+            })
+            .join("");
+      }
       box.querySelectorAll(".city-option").forEach((btn) => {
         btn.addEventListener("click", () => {
           document.getElementById("form-settings").elements.hw_printer_serial_port.value = btn.dataset.port;
@@ -839,6 +850,18 @@
       });
     } catch (e) {
       box.innerHTML = `<span class="muted">Scan failed: ${e.message}</span>`;
+    }
+  });
+
+  document.getElementById("btn-test-printer").addEventListener("click", async () => {
+    try {
+      showToast("Sending test slip to active printer...");
+      const job = await api("/api/hardware/printer/test", { method: "POST" });
+      showToast(job.success ? "Test slip printed!" : `Print error: ${job.error_message}`);
+      loadHistory();
+      loadStatus();
+    } catch (e) {
+      showToast(`Test print failed: ${e.message}`);
     }
   });
 
@@ -875,11 +898,12 @@
       display_rotation: Number(f.hw_display_rotation.value),
       display_grayscale_mode: f.hw_display_grayscale_mode.value,
       printer_backend: f.hw_printer_backend.value,
-      printer_serial_port: f.hw_printer_serial_port.value.trim() || "/dev/ttyUSB0",
-      printer_baudrate: Number(f.hw_printer_baudrate.value) || 19200,
+      printer_serial_port: f.hw_printer_serial_port.value.trim() || "auto",
+      printer_baudrate: Number(f.hw_printer_baudrate.value) || 38400,
       printer_flow_control: f.hw_printer_flow_control.value,
       printer_mode: f.hw_printer_mode.value,
-      printer_width_px: Number(f.hw_printer_width_px.value) || 576,
+      printer_image_quality: f.hw_printer_image_quality.value || "fast",
+      printer_width_px: Number(f.hw_printer_width_px.value) || 512,
       printer_host: f.hw_printer_host.value.trim(),
       printer_port: Number(f.hw_printer_port.value) || 9100,
       printer_cut_paper: f.hw_printer_cut_paper.checked,
@@ -1070,11 +1094,12 @@
     cf.hw_display_rotation.value = String(hw.display_rotation);
     cf.hw_display_grayscale_mode.value = hw.display_grayscale_mode || "4gray";
     cf.hw_printer_backend.value = hw.printer_backend;
-    cf.hw_printer_serial_port.value = hw.printer_serial_port || "/dev/ttyUSB0";
-    cf.hw_printer_baudrate.value = String(hw.printer_baudrate || 19200);
+    cf.hw_printer_serial_port.value = hw.printer_serial_port || "auto";
+    cf.hw_printer_baudrate.value = String(hw.printer_baudrate || 38400);
     cf.hw_printer_flow_control.value = hw.printer_flow_control || "dsrdtr";
     cf.hw_printer_mode.value = hw.printer_mode;
-    cf.hw_printer_width_px.value = hw.printer_width_px || 576;
+    cf.hw_printer_image_quality.value = hw.printer_image_quality || "fast";
+    cf.hw_printer_width_px.value = hw.printer_width_px || 512;
     cf.hw_printer_host.value = hw.printer_host;
     cf.hw_printer_port.value = hw.printer_port;
     cf.hw_printer_cut_paper.checked = hw.printer_cut_paper;

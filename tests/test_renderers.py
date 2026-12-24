@@ -110,8 +110,9 @@ def test_legacy_screen_config_loads_cleanly() -> None:
     assert cfg.screen.date_format == "%d.%m.%Y"
     assert cfg.screen.forecast_days == 3
     assert cfg.hardware.display_grayscale_mode == "4gray"
-    assert cfg.hardware.printer_serial_port == "/dev/ttyUSB0"
-    assert cfg.hardware.printer_baudrate == 19200
+    assert cfg.hardware.printer_serial_port == "auto"
+    assert cfg.hardware.printer_baudrate == 38400
+    assert cfg.hardware.printer_width_px == 512
 
 
 def test_calendar_overlapping_events_and_many_chores() -> None:

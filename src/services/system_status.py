@@ -53,6 +53,7 @@ def collect_system_diagnostics(
     last_tasks_sync: Optional[str],
     last_morning_print: Optional[str],
     next_morning_print: Optional[str],
+    printer_endpoint: Optional[str] = None,
 ) -> SystemDiagnostics:
     try:
         cpu = psutil.cpu_percent(interval=None)
@@ -67,12 +68,13 @@ def collect_system_diagnostics(
     except Exception:
         disk = 0.0
 
-    if printer_backend == "escpos_serial":
-        printer_endpoint = f"{config.hardware.printer_serial_port} @{config.hardware.printer_baudrate}"
-    elif printer_backend == "escpos_network":
-        printer_endpoint = f"{config.hardware.printer_host}:{config.hardware.printer_port}"
-    else:
-        printer_endpoint = "mock"
+    if not printer_endpoint:
+        if printer_backend == "escpos_serial":
+            printer_endpoint = f"{config.hardware.printer_serial_port} @{config.hardware.printer_baudrate}"
+        elif printer_backend == "escpos_network":
+            printer_endpoint = f"{config.hardware.printer_host}:{config.hardware.printer_port}"
+        else:
+            printer_endpoint = "mock"
 
     return SystemDiagnostics(
         hostname=socket.gethostname(),

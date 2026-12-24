@@ -135,13 +135,17 @@ class HardwareConfig(BaseModel):
     display_rotation: Literal[0, 90, 180, 270] = 0
     display_grayscale_mode: Literal["4gray", "1bit"] = "4gray"
     printer_backend: Literal["mock", "escpos_serial", "escpos_network"] = "mock"
-    printer_serial_port: str = "/dev/ttyUSB0"
-    printer_baudrate: int = 19200
+    printer_serial_port: str = "auto"  # "auto" (FTDI 0403:6001), "COM15" (Windows), or "/dev/ttyUSB0" (Pi)
+    printer_baudrate: int = 38400
     printer_flow_control: Literal["dsrdtr", "rtscts", "xonxoff", "none"] = "dsrdtr"
+    printer_read_timeout: float = Field(default=2.0, ge=0.2, le=30.0)
+    printer_write_timeout: float = Field(default=5.0, ge=0.5, le=60.0)
+    printer_feed_lines: int = Field(default=3, ge=0, le=20)
     printer_host: str = "192.168.10.2"
     printer_port: int = 9100
-    printer_width_px: int = 576  # 80mm Epson TM-T88IV standard printable width
-    printer_mode: Literal["raster", "escpos_text"] = "raster"
+    printer_width_px: int = 512  # 80mm Epson TM-T88IV printable width (180 dpi)
+    printer_mode: Literal["raster", "escpos_text"] = "escpos_text"
+    printer_image_quality: Literal["fast", "balanced", "fine"] = "fast"
     printer_cut_paper: bool = True
     button_backend: Literal["mock", "gpio"] = "mock"
     button_gpio_pin: int = 17

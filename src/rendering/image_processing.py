@@ -72,9 +72,16 @@ def convert_to_thermal_bw(
     contrast: float = 1.15,
     brightness: float = 1.0,
     threshold: int = 128,
-    max_height: int = 1400,
+    max_height: int = 960,
+    scale_x: int = 1,
+    scale_y: int = 1,
 ) -> Image.Image:
-    """Convert any input image to a crisp 1-bit monochrome image sized for a thermal printer."""
+    """Convert any input image to a crisp 1-bit monochrome image sized for a thermal printer.
+
+    When `scale_x` / `scale_y` > 1 (e.g. 2x2 for 90x90 dpi fast ESC/POS GS ( L printing),
+    the grayscale image is resized directly to the exact logical dot grid *before* dithering,
+    preserving exact physical aspect ratio with crisp, moire-free halftone dots.
+    """
     if isinstance(source, bytes):
         img = Image.open(BytesIO(source))
     elif isinstance(source, Path):
@@ -91,16 +98,19 @@ def convert_to_thermal_bw(
         white_bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
         img = Image.alpha_composite(white_bg, rgba).convert("RGB")
 
-    # Resize to fit thermal printer width (and sensible height cap)
+    # Resize to fit physical thermal printer width & height, then map to logical (scale_x, scale_y) grid
+    bx = max(1, min(2, int(scale_x)))
+    by = max(1, min(2, int(scale_y)))
     w, h = img.size
     if w > 0 and h > 0:
         scale = min(max_width / float(w), max_height / float(h), 1.0)
-        # Upscale very small icons slightly only if desired; keep aspect ratio
-        if scale < 1.0:
-            new_w = max(1, int(round(w * scale)))
-            new_h = max(1, int(round(h * scale)))
+        phys_w = max(bx, int(round(w * scale)))
+        phys_h = max(by, int(round(h * scale)))
+        logical_w = max(1, int(round(phys_w / float(bx))))
+        logical_h = max(1, int(round(phys_h / float(by))))
+        if (logical_w, logical_h) != (w, h):
             resample = getattr(Image, "Resampling", Image).LANCZOS
-            img = img.resize((new_w, new_h), resample)
+            img = img.resize((logical_w, logical_h), resample)
 
     gray = img.convert("L")
 

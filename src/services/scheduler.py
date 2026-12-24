@@ -118,6 +118,7 @@ class DeskController:
         if self._scheduler.running:
             self._scheduler.shutdown(wait=False)
         self.button.close()
+        self.printer.close()
         self.display.sleep()
 
     def _on_button_pressed_sync(self) -> None:
@@ -138,6 +139,7 @@ class DeskController:
 
         if self.config.hardware != old_hw:
             self.button.close()
+            self.printer.close()
             self.display = create_display(
                 self.config.hardware,
                 preview_path=self.preview_path,
@@ -287,6 +289,7 @@ class DeskController:
             display_backend=self.display.name,
             printer_backend=self.printer.name,
             printer_reachable=self.printer.check_reachable(),
+            printer_endpoint=self.printer.describe_endpoint(),
             telegram_running=self.telegram_bot.is_running,
             active_view=self.active_view,
             last_weather_sync=self.last_weather_sync,
@@ -343,6 +346,7 @@ class DeskController:
                 self.printer.print_receipt,
                 rendered.image,
                 rendered.plain_text,
+                rendered.escpos_ops,
             )
             return self.storage.record_print_job(
                 source=source,

@@ -413,6 +413,26 @@ def create_app(
     async def get_serial_ports():
         return await asyncio.to_thread(list_serial_ports)
 
+    @app.post("/api/hardware/printer/test")
+    async def print_hardware_test_slip():
+        hw = controller.config.hardware
+        endpoint = controller.printer.describe_endpoint()
+        test_body = (
+            f"Backend: {controller.printer.name}\n"
+            f"Endpoint: {endpoint}\n"
+            f"Mode: {hw.printer_mode} | Quality: {hw.printer_image_quality}\n"
+            f"Flow: {hw.printer_flow_control} | Width: {hw.printer_width_px}px | Cut: {'ON' if hw.printer_cut_paper else 'OFF'}\n"
+            "Charset check: EUR €  äöü ÄÖÜ ß\n"
+            "Connection test completed successfully."
+        )
+        job = await controller.print_text_message(
+            text=test_body,
+            title="PRINTER TEST",
+            sender="Desk Display",
+            source="hardware_test",
+        )
+        return job.model_dump(mode="json")
+
     @app.post("/api/icloud/sync")
     async def sync_icloud_now():
         await controller.sync_calendar()

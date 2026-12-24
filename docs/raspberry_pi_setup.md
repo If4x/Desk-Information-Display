@@ -88,9 +88,9 @@ python src/main.py
 In **Settings & Status → Hardware**:
 - **ePaper Display Backend**: `Waveshare 7.5" V2 (SPI on Pi)` (Color Mode: `4-Level Grayscale`)
 - **POS Printer Backend**: `Epson TM-T88IV (USB-to-RS232 Serial)`
-- **Serial Port**: `/dev/ttyUSB0` (or click **Scan USB Ports** to select your adapter)
-- **Baudrate & Flow Control**: Match your TM-T88IV self-test sheet (typically `19200` or `38400` bps, `DTR / DSR`)
-- **Print Rendering Mode**: `Raster Image (WYSIWYG + Full UTF-8)` (automatically slices bitmaps into 128px strips for RS232 buffer safety)
+- **Serial Port**: `auto` (auto-detects FTDI `0403:6001`), `/dev/ttyUSB0`, or click **Scan USB Ports** to select your adapter
+- **Baudrate & Flow Control**: Match your TM-T88IV self-test sheet (verified: `38400` bps, 8N1, `DTR / DSR`)
+- **Print Rendering Mode**: `Fast Native ESC/POS` (full 200 mm/s hardware text + compact `GS v 0` raster only for embedded photos/graphs) or `Full Raster Bitmap` (WYSIWYG, slower over 38400 baud RS-232)
 - **GPIO Button Backend**: `Raspberry Pi GPIO Button` (Pin `17`)
 
 Click **Save All Settings**.

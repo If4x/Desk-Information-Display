@@ -43,6 +43,18 @@ Open **http://localhost:8000** in your browser.
 - Use **Screen Designer** and **Receipt Designer** to customize layouts with instant live previews.
 - Use **Telegram & Print Lab** to upload any image and test Atkinson / Floyd-Steinberg / Bayer / Threshold B&W thermal conversion.
 
+## Testing with the Real Epson TM-T88IV Printer on Windows
+
+You can connect the **Epson TM-T88IV** directly to your Windows PC via the **FTDI FT232R USB-to-RS232 adapter** (with null-modem RS-232 cable) while keeping the ePaper display and GPIO button in mock simulator mode — no Windows printer driver is needed:
+
+1. Open **Settings & Status → Hardware (Windows / Raspberry Pi)** in the Web UI (or set env vars in `.env`):
+   - **POS Printer Backend**: `Epson TM-T88IV (USB-to-RS232 Serial)` (`DESK_PRINTER_BACKEND=escpos_serial`)
+   - **Serial Port**: `auto` (auto-detects FTDI `VID:PID 0403:6001` on any COM port) or click **Scan USB Ports** to pin a specific port such as `COM15`
+   - **RS232 Baudrate**: `38400 bps` (8N1)
+   - **RS232 Flow Control**: `DTR / DSR` (`dsrdtr=True`, read timeout `2.0s`, write timeout `5.0s`)
+   - **Print Rendering Mode**: `Fast Native ESC/POS (Recommended — 200 mm/s + Images)` — prints text/headers/banners/dividers at full hardware speed (~300–900 bytes instead of ~40 KB bitmaps) while still printing embedded photos and weather graphs via raster (`512 px`, 180 dpi)
+2. Click **Save All Settings**, then click **Test Print** to send a raw ESC/POS verification slip (`ESC @`, `ESC t 16`, `ESC d 3`, `GS V 66 0` partial cut).
+
 ## Running Automated Tests
 
 ```powershell

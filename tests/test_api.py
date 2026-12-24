@@ -136,10 +136,14 @@ def test_webhook_auth_and_customization_persistence(tmp_path: Path) -> None:
         assert r_weather.status_code == 200
         assert r_weather.json()["location_name"] == "Munich"
 
-        # Serial ports discovery & iCloud sync endpoints respond cleanly
+        # Serial ports discovery, test slip, & iCloud sync endpoints respond cleanly
         ports_res = client.get("/api/hardware/serial-ports")
         assert ports_res.status_code == 200
         assert isinstance(ports_res.json(), list)
+
+        test_slip = client.post("/api/hardware/printer/test")
+        assert test_slip.status_code == 200
+        assert test_slip.json()["success"] is True
 
         sync_res = client.post("/api/icloud/sync")
         assert sync_res.status_code == 200

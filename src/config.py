@@ -75,6 +75,18 @@ def apply_env_overrides(config: AppConfig) -> AppConfig:
         except ValueError:
             pass
 
+    printer_flow = os.environ.get("DESK_PRINTER_FLOW_CONTROL", "").strip()
+    if printer_flow in ("dsrdtr", "rtscts", "xonxoff", "none"):
+        config.hardware.printer_flow_control = printer_flow  # type: ignore[assignment]
+
+    printer_mode = os.environ.get("DESK_PRINTER_MODE", "").strip()
+    if printer_mode in ("raster", "escpos_text"):
+        config.hardware.printer_mode = printer_mode  # type: ignore[assignment]
+
+    printer_img_quality = os.environ.get("DESK_PRINTER_IMAGE_QUALITY", "").strip()
+    if printer_img_quality in ("fast", "balanced", "fine"):
+        config.hardware.printer_image_quality = printer_img_quality  # type: ignore[assignment]
+
     button_backend = os.environ.get("DESK_BUTTON_BACKEND", "").strip()
     if button_backend in ("mock", "gpio"):
         config.hardware.button_backend = button_backend  # type: ignore[assignment]
